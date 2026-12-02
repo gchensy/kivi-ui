@@ -235,6 +235,7 @@ export default function VersionPage() {
     <>
       <PageHeader
         title={`${name} · v${version.version}`}
+        crumbs={[{ label: name, href: `/models/${id}` }, { label: `v${version.version}` }]}
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
             <VersionStatusChip status={version.status} />

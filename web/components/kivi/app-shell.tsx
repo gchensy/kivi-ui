@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcrumb";
 import { IconButton } from "@/components/base/buttons/icon-button";
 import { api, ApiError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/provider";
@@ -12,7 +13,7 @@ import { useAlertCounts, useMe } from "@/lib/queries";
 import type { UserPage } from "@/lib/types";
 
 import { KiviMark } from "./logo";
-import { Sidebar } from "./sidebar";
+import { navEntryFor, Sidebar } from "./sidebar";
 
 /** Authenticated frame: floating sidebar (drawer below lg) and a 1300px content column. */
 export function AppFrame({ children }: { children: ReactNode }) {
@@ -71,15 +72,82 @@ export function AppFrame({ children }: { children: ReactNode }) {
   );
 }
 
-/** Page heading row: title, subtitle and actions above the content. */
-export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
+/** Breadcrumb steps below the page's section: links, then the current page. */
+export type Crumbs = [...{ label: string; href: string }[], { label: string }];
+
+function CrumbLabel({ children }: { children: string }) {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-3 px-1">
-      <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="text-title-2-medium text-text-primary">{title}</h1>
-        {subtitle && <p className="text-body-regular text-text-secondary">{subtitle}</p>}
+    <span className="max-w-[16rem] truncate" title={children}>
+      {children}
+    </span>
+  );
+}
+
+/**
+ * Kivi › section › …crumbs, as in BoardUI's page frame. The section comes from
+ * the nav entry that owns the path; a page below a section that passes no
+ * crumbs shows its own title as the last step.
+ */
+function PageBreadcrumb({ title, crumbs }: { title: string; crumbs?: Crumbs }) {
+  const { t } = useI18n();
+  const pathname = usePathname() ?? "/";
+  const section = navEntryFor(pathname);
+  if (!section) return null;
+  const trail: { label: string; href?: string }[] = crumbs ?? (pathname === section.href ? [] : [{ label: title }]);
+  const sectionLabel = t(`nav.${section.key}`);
+  return (
+    <Breadcrumb aria-label={t("nav.breadcrumb")} className="py-0.5">
+      <BreadcrumbItem href="/">
+        <KiviMark className="size-4" />
+        {t("common.appShort")}
+      </BreadcrumbItem>
+      {trail.length === 0 ? (
+        <BreadcrumbItem current icon={section.icon}>
+          {sectionLabel}
+        </BreadcrumbItem>
+      ) : (
+        <BreadcrumbItem href={section.href} icon={section.icon}>
+          {sectionLabel}
+        </BreadcrumbItem>
+      )}
+      {trail.map((crumb, index) =>
+        index === trail.length - 1 ? (
+          <BreadcrumbItem key={index} current>
+            <CrumbLabel>{crumb.label}</CrumbLabel>
+          </BreadcrumbItem>
+        ) : (
+          <BreadcrumbItem key={index} href={crumb.href}>
+            <CrumbLabel>{crumb.label}</CrumbLabel>
+          </BreadcrumbItem>
+        ),
+      )}
+    </Breadcrumb>
+  );
+}
+
+/** Page heading: breadcrumb, then title, subtitle and actions above the content. */
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+  crumbs,
+}: {
+  title: string;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  /** Steps after the section, e.g. the model and then the version. Defaults to the title on detail pages. */
+  crumbs?: Crumbs;
+}) {
+  return (
+    <header className="flex flex-col gap-2">
+      <PageBreadcrumb title={title} crumbs={crumbs} />
+      <div className="flex flex-wrap items-end justify-between gap-3 px-1">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-title-2-medium text-text-primary">{title}</h1>
+          {subtitle && <p className="text-body-regular text-text-secondary">{subtitle}</p>}
+        </div>
+        {actions && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
     </header>
   );
 }

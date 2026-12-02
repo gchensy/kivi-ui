@@ -211,6 +211,9 @@ class BinningOut(BaseModel):
     bad_rate: float
     rule: dict[str, Any]
     notes: list[str]
+    levels: list[dict[str, Any]] = Field(
+        default_factory=list, description="Observed values of a category indicator with their counts"
+    )
 
 
 class SchemeCreateIn(BaseModel):

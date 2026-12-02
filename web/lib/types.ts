@@ -205,7 +205,7 @@ export interface Preview {
   total: number;
 }
 
-export type BinMethod = "quantile" | "uniform" | "chimerge" | "tree" | "monotonic" | "manual" | "category";
+export type BinMethod = "quantile" | "uniform" | "chimerge" | "tree" | "monotonic" | "manual" | "category" | "ordinal";
 
 export interface BinSpec {
   method: BinMethod;
@@ -215,6 +215,13 @@ export interface BinSpec {
   min_bin_share: number;
   direction: "auto" | "increasing" | "decreasing";
   alpha?: number | null;
+  /** Ordinal: the levels from first to last; observed levels left out keep a bin each. */
+  order?: string[];
+}
+
+export interface CategoryLevel {
+  value: string;
+  count: number;
 }
 
 export interface ScreeningRow {
@@ -255,6 +262,8 @@ export interface BinningResult {
   bad_rate: number;
   rule: Record<string, unknown>;
   notes: string[];
+  /** Observed values of a category indicator, most frequent first (empty for numeric ones). */
+  levels: CategoryLevel[];
 }
 
 export interface Scheme {
@@ -710,7 +719,7 @@ export interface DecisionDetail extends DecisionRow {
 
 // ---- P5: monitors, alerts, overview ----------------------------------------------------------
 
-export type MonitorKind = "indicator_psi" | "score_psi" | "model_ks" | "approval_rate" | "rule_hit_rate";
+export type MonitorKind = "indicator_psi" | "indicator_iv" | "score_psi" | "model_ks" | "approval_rate" | "rule_hit_rate";
 export type MonitorLevel = "normal" | "warn" | "alert" | "error";
 export type AlertStatus = "open" | "acknowledged" | "resolved";
 export type Freq = "hourly" | "daily" | "weekly" | "manual";
@@ -739,6 +748,8 @@ export interface SeriesPoint {
   labelled?: number;
   bad_rate?: number | null;
   mean_score?: number | null;
+  /** indicator_iv: the labelled months pooled into this month's IV. */
+  window?: [string, string];
   pass?: number;
   review?: number;
   reject?: number;
@@ -750,6 +761,9 @@ export interface Worst {
   name_en: string | null;
   value: number | null;
   decision?: Decision;
+  /** indicator_iv: the worst feature's reference and current IV. */
+  reference?: number | null;
+  current?: number | null;
 }
 
 export interface WindowCounts {
@@ -768,8 +782,24 @@ export interface RunFacts {
   model?: { code: string; version: number };
   strategy?: { code: string; version?: number };
   worst?: Worst;
-  indicators?: { code: string; name: string; name_en: string | null; values: (number | null)[]; latest: number | null }[];
-  skipped?: { code: string; name: string; name_en: string | null; reason: "missing_column" | "no_scheme" | "deleted" }[];
+  /** indicator_psi rows carry `latest`; indicator_iv rows carry the reference and current IV and their relative drop. */
+  indicators?: {
+    code: string;
+    name: string;
+    name_en: string | null;
+    values: (number | null)[];
+    latest?: number | null;
+    reference?: number | null;
+    reference_range?: [number, number] | null;
+    current?: number | null;
+    drop?: number | null;
+  }[];
+  skipped?: { code: string; name: string; name_en: string | null; reason: "missing_column" | "no_scheme" | "deleted" | "low_iv"; reference?: number | null }[];
+  window?: [string, string];
+  window_size?: number;
+  window_months?: number;
+  reference_windows?: number;
+  min_iv?: number;
   reference_metrics?: { auc: number | null; ks: number | null; labelled: number };
   auc?: number | null;
   ks?: number | null;
@@ -807,6 +837,8 @@ export interface MonitorParams {
   window_days?: number;
   baseline_days?: number;
   min_requests?: number;
+  window_months?: number;
+  min_iv?: number;
 }
 
 export interface MonitorItem {
@@ -930,6 +962,9 @@ export interface StabilityView {
   months?: string[];
   monthly?: StabilityMonth[];
   feature_psi?: { name: string; label: Bilingual; values: (number | null)[] }[];
+  feature_iv?: { name: string; label: Bilingual; values: (number | null)[]; reference?: number | null }[];
+  iv_thresholds?: { warn: number; alert: number };
+  iv_window?: number | null;
   monitors?: Partial<Record<MonitorKind, { id: string; name: string; level: MonitorLevel | null; value: number | null; ran_at: string | null }>>;
   alerts?: AlertItem[];
 }

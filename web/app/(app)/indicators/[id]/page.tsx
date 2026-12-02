@@ -1,7 +1,11 @@
 "use client";
 
 import {
+  RiAddLine,
+  RiArrowDownLine,
+  RiArrowUpLine,
   RiCheckLine,
+  RiCloseLine,
   RiDeleteBinLine,
   RiDownloadLine,
   RiEditLine,
@@ -39,10 +43,12 @@ import { binLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
 import { CATEGORIES, indicatorName, LEVEL_CHIP } from "@/lib/indicators";
 import { useIndicator, useMe } from "@/lib/queries";
-import type { BinMethod, BinningResult, BinSpec, IndicatorCategory, IndicatorDetail, IndicatorStatus, Scheme, Stability } from "@/lib/types";
+import type { BinMethod, BinningResult, BinSpec, CategoryLevel, IndicatorCategory, IndicatorDetail, IndicatorStatus, Scheme, Stability } from "@/lib/types";
 import { cx } from "@/utils/cx";
 
 const NUMERIC_METHODS: BinMethod[] = ["quantile", "uniform", "chimerge", "tree", "monotonic", "manual"];
+const CATEGORY_METHODS: BinMethod[] = ["category", "ordinal"];
+const byLevel = new Intl.Collator(undefined, { numeric: true }).compare;
 const DEFAULT_SPEC: BinSpec = { method: "monotonic", bins: 5, cuts: [], special: [], min_bin_share: 0.05, direction: "auto", alpha: 0.05 };
 const THRESHOLDS = { warn: 0.1, alert: 0.25 };
 const STATUS_CHIP = { draft: "yellow", published: "lime", retired: "neutral" } as const;
@@ -170,6 +176,55 @@ function MethodPicker({ value, onChange, methods }: { value: BinMethod; onChange
   );
 }
 
+/** The levels of an ordinal scheme, first to last; observed values left out of it keep a bin each. */
+function LevelOrder({ order, levels, onChange }: { order: string[]; levels: CategoryLevel[]; onChange: (order: string[]) => void }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const counts = new Map(levels.map((l) => [l.value, l.count]));
+  const leftOut = levels.filter((l) => !order.includes(l.value)).sort((a, b) => byLevel(a.value, b.value));
+  const move = (index: number, step: number) => {
+    const next = [...order];
+    [next[index], next[index + step]] = [next[index + step], next[index]];
+    onChange(next);
+  };
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-1.5">
+        <span className="text-body-medium text-text-secondary">{t("ind.levelOrder")}</span>
+        <p className="text-caption-1-regular text-text-tertiary">{t("ind.levelOrderHint")}</p>
+        <ol className="flex flex-col gap-1" aria-label={t("ind.levelOrder")}>
+          {order.map((level, index) => (
+            <li key={level} className="flex items-center gap-2 rounded-lg bg-background-primary-default py-0.5 ps-3 pe-1 shadow-card">
+              <span className="w-4 shrink-0 text-caption-1-medium text-text-tertiary tabular-nums">{index + 1}</span>
+              <span className="min-w-0 flex-1 truncate text-body-2-medium text-text-primary">{level}</span>
+              <span className="text-caption-1-regular text-text-tertiary tabular-nums">{counts.has(level) ? i18n.num(counts.get(level) ?? 0) : "—"}</span>
+              <span className="flex items-center">
+                <Button size="xs" variant="ghost" iconOnly leadingIcon={RiArrowUpLine} aria-label={`${t("ind.moveUp")} ${level}`} disabled={index === 0} onClick={() => move(index, -1)} />
+                <Button size="xs" variant="ghost" iconOnly leadingIcon={RiArrowDownLine} aria-label={`${t("ind.moveDown")} ${level}`} disabled={index === order.length - 1} onClick={() => move(index, 1)} />
+                <Button size="xs" variant="ghost" iconOnly leadingIcon={RiCloseLine} aria-label={`${t("ind.leaveOut")} ${level}`} onClick={() => onChange(order.filter((l) => l !== level))} />
+              </span>
+            </li>
+          ))}
+        </ol>
+        {order.length < 2 && <p className="text-caption-1-regular text-status-rose-text">{t("ind.orderTooShort")}</p>}
+      </div>
+      {leftOut.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-body-medium text-text-secondary">{t("ind.leftOut")}</span>
+          <p className="text-caption-1-regular text-text-tertiary">{t("ind.leftOutHint")}</p>
+          <div className="flex flex-wrap gap-1.5">
+            {leftOut.map((l) => (
+              <Button key={l.value} size="xs" variant="secondary" leadingIcon={RiAddLine} title={t("ind.addToOrder")} onClick={() => onChange([...order, l.value])}>
+                {l.value}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function IndicatorPage() {
   const i18n = useI18n();
   const { t } = i18n;
@@ -188,12 +243,14 @@ export default function IndicatorPage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [levels, setLevels] = useState<CategoryLevel[]>([]);
 
   // Start the workbench from the default scheme's parameters.
   useEffect(() => {
     if (!indicator || spec) return;
     const base = indicator.schemes.find((s) => s.id === indicator.default_scheme?.id)?.spec ?? DEFAULT_SPEC;
-    const start = { ...DEFAULT_SPEC, ...base, method: indicator.kind === "category" ? "category" : base.method } as BinSpec;
+    const categoryMethod = base.method === "ordinal" ? "ordinal" : "category";
+    const start = { ...DEFAULT_SPEC, ...base, method: indicator.kind === "category" ? categoryMethod : base.method } as BinSpec;
     setSpec(start);
     setCutsText(start.cuts.join(", "));
     setSpecialText(start.special.join(", "));
@@ -201,7 +258,12 @@ export default function IndicatorPage() {
 
   const effective: BinSpec | null = spec && { ...spec, cuts: parseNumbers(cutsText), special: parseNumbers(specialText) };
   const debounced = useDebounced(effective, 300);
-  const ready = Boolean(debounced && indicator?.dataset?.target_column && (debounced.method !== "manual" || debounced.cuts.length));
+  const ready = Boolean(
+    debounced &&
+      indicator?.dataset?.target_column &&
+      (debounced.method !== "manual" || debounced.cuts.length) &&
+      (debounced.method !== "ordinal" || (debounced.order?.length ?? 0) >= 2),
+  );
   const preview = useQuery({
     queryKey: ["indicators", id, "binning", JSON.stringify(debounced)],
     queryFn: () => api<BinningResult>(`/indicators/${id}/binning`, { body: debounced as unknown as Record<string, unknown> }),
@@ -209,6 +271,11 @@ export default function IndicatorPage() {
     placeholderData: keepPreviousData,
     retry: false,
   });
+  // The observed values of a category indicator, kept from the last preview that listed them.
+  const previewLevels = preview.data?.levels;
+  useEffect(() => {
+    if (previewLevels?.length) setLevels(previewLevels);
+  }, [previewLevels]);
   const stability = useQuery({
     queryKey: ["indicators", id, "stability", indicator?.default_scheme?.id],
     queryFn: () => api<Stability>(`/indicators/${id}/stability`),
@@ -244,8 +311,11 @@ export default function IndicatorPage() {
   const canDelete = me.data.role === "admin" || indicator.owner?.id === me.data.id;
   const name = indicatorName(indicator, i18n.locale);
   const result = preview.data;
-  const methods: BinMethod[] = indicator.kind === "category" ? ["category"] : NUMERIC_METHODS;
+  const methods: BinMethod[] = indicator.kind === "category" ? CATEGORY_METHODS : NUMERIC_METHODS;
   const update = (patch: Partial<BinSpec>) => setSpec({ ...spec, ...patch });
+  const chooseMethod = (method: BinMethod) =>
+    // Ordinal starts from every observed level in natural order, for the user to rearrange.
+    update(method === "ordinal" && !spec.order?.length ? { method, order: levels.map((l) => l.value).sort(byLevel) } : { method });
   const f3 = (v: number) => i18n.num(v, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
   return (
@@ -281,13 +351,13 @@ export default function IndicatorPage() {
         <Panel title={t("ind.workbench")} description={t("ind.workbenchDesc")}>
           <div className="flex flex-col gap-5">
             <div className="flex flex-col gap-2">
-              <MethodPicker value={spec.method} onChange={(method) => update({ method })} methods={methods} />
+              <MethodPicker value={spec.method} onChange={chooseMethod} methods={methods} />
               <p className="text-caption-1-regular text-text-tertiary">{t(`ind.methodHints.${spec.method}`)}</p>
             </div>
             {spec.method !== "manual" && spec.method !== "category" && (
               <Slider label={t("ind.bins")} minValue={2} maxValue={12} step={1} value={spec.bins} onChange={(v) => update({ bins: v as number })} />
             )}
-            {(spec.method === "tree" || spec.method === "category") && (
+            {(spec.method === "tree" || spec.method === "category" || spec.method === "ordinal") && (
               <Slider
                 label={t("ind.minShare")}
                 minValue={0.01}
@@ -298,7 +368,7 @@ export default function IndicatorPage() {
                 onChange={(v) => update({ min_bin_share: v as number })}
               />
             )}
-            {spec.method === "monotonic" && (
+            {(spec.method === "monotonic" || spec.method === "ordinal") && (
               <div className="flex flex-col gap-1.5">
                 <span className="text-body-medium text-text-secondary">{t("ind.direction")}</span>
                 <SegmentedControl aria-label={t("ind.direction")} selectedKeys={new Set([spec.direction])} onSelectionChange={(keys) => update({ direction: ([...keys][0] as BinSpec["direction"]) ?? "auto" })}>
@@ -308,13 +378,14 @@ export default function IndicatorPage() {
                 </SegmentedControl>
               </div>
             )}
+            {spec.method === "ordinal" && <LevelOrder order={spec.order ?? []} levels={levels} onChange={(order) => update({ order })} />}
             {spec.method === "manual" && (
               <Input label={t("ind.cuts")} placeholder={t("ind.cutsPlaceholder")} value={cutsText} onChange={setCutsText} inputDir="ltr" />
             )}
             {indicator.kind === "numeric" && (
               <Input label={t("ind.special")} placeholder={t("ind.specialPlaceholder")} value={specialText} onChange={setSpecialText} inputDir="ltr" />
             )}
-            <Button leadingIcon={RiSaveLine} disabled={!result || preview.isError} onClick={() => setSaving(true)}>
+            <Button leadingIcon={RiSaveLine} disabled={!result || !ready || preview.isError} onClick={() => setSaving(true)}>
               {t("ind.saveScheme")}
             </Button>
           </div>

@@ -62,11 +62,15 @@ def run_binning(db: Session, indicator: Indicator, spec: BinSpec) -> tuple[binni
     dataset = source(db, indicator)
     values, target, _ = labelled(db, dataset, indicator.column_name)
     if indicator.kind == "category":
-        spec = spec.model_copy(update={"method": "category"})
-    elif spec.method == "category":
+        if spec.method != "ordinal":
+            spec = spec.model_copy(update={"method": "category"})
+    elif spec.method in ("category", "ordinal"):
         raise BinningError("method_mismatch", "Use a numeric method for a numeric indicator")
     rule, notes = binning.fit(values, target, spec, indicator.kind)
-    return rule, binning.report(rule, values, target), notes
+    result = binning.report(rule, values, target)
+    if indicator.kind == "category":
+        result["levels"] = binning.observed_levels(values)
+    return rule, result, notes
 
 
 def default_spec(kind: str) -> BinSpec:
@@ -89,7 +93,7 @@ def save_scheme(
         indicator_id=indicator.id,
         dataset_id=indicator.dataset_id,
         name=name,
-        method="category" if indicator.kind == "category" else spec.method,
+        method=spec.method if spec.method == "ordinal" or indicator.kind != "category" else "category",
         spec=spec.model_dump(),
         rule=rule.to_dict(),
         bins=result["bins"],

@@ -15,11 +15,12 @@ import type { Freq, MonitorDetail, MonitorItem, MonitorKind } from "@/lib/types"
 
 import { FormError } from "./form-error";
 import { Modal } from "./modal";
-import { KINDS, MODEL_KINDS, SHIFT_KINDS } from "./monitoring";
+import { INDICATOR_KINDS, KINDS, MODEL_KINDS, SHIFT_KINDS } from "./monitoring";
 import { SelectField } from "./select-field";
 
 const DEFAULTS: Record<MonitorKind, { warn: number; alert: number }> = {
   indicator_psi: { warn: 0.1, alert: 0.25 },
+  indicator_iv: { warn: 0.4, alert: 0.6 },
   score_psi: { warn: 0.1, alert: 0.25 },
   model_ks: { warn: 0.1, alert: 0.2 },
   approval_rate: { warn: 0.05, alert: 0.1 },
@@ -63,6 +64,8 @@ export function MonitorFormModal({
   const [windowDays, setWindowDays] = useState(String(monitor?.params.window_days ?? 7));
   const [baselineDays, setBaselineDays] = useState(String(monitor?.params.baseline_days ?? 30));
   const [minRequests, setMinRequests] = useState(String(monitor?.params.min_requests ?? 30));
+  const [windowMonths, setWindowMonths] = useState(String(monitor?.params.window_months ?? 3));
+  const [minIv, setMinIv] = useState(String(monitor?.params.min_iv ?? 0.1));
   const [warn, setWarn] = useState(String(monitor?.thresholds.warn ?? DEFAULTS[kind].warn));
   const [alert, setAlert] = useState(String(monitor?.thresholds.alert ?? DEFAULTS[kind].alert));
   const [freq, setFreq] = useState<Freq>(monitor?.schedule.freq ?? "daily");
@@ -75,7 +78,7 @@ export function MonitorFormModal({
 
   const onStrategy = SHIFT_KINDS.has(kind);
   const onDataset = MODEL_KINDS.has(kind);
-  const chooseIndicators = kind === "indicator_psi" && !useFeatures;
+  const chooseIndicators = INDICATOR_KINDS.has(kind) && !useFeatures;
   const dated = (datasets.data ?? []).filter((d) => d.date_column && d.source !== "score");
 
   const changeKind = (next: MonitorKind) => {
@@ -108,6 +111,9 @@ export function MonitorFormModal({
       // Indicators deleted since the monitor was saved are dropped rather than sent back.
       if (chooseIndicators) params.indicator_ids = [...picked].filter((id) => !indicators.data || indicators.data.items.some((i) => i.id === id));
       if (refStart && refEnd) params.reference = { start: refStart, end: refEnd };
+      // An emptied box falls back to the server default rather than sending 0.
+      if (kind === "indicator_iv" && windowMonths.trim()) params.window_months = Number(windowMonths);
+      if (kind === "indicator_iv" && minIv.trim()) params.min_iv = Number(minIv);
     }
     const body: Record<string, unknown> = {
       name,
@@ -120,7 +126,7 @@ export function MonitorFormModal({
     if (!editing) {
       Object.assign(body, {
         kind,
-        model_id: !onStrategy && !(kind === "indicator_psi" && chooseIndicators) ? modelId || null : null,
+        model_id: !onStrategy && !chooseIndicators ? modelId || null : null,
         strategy_id: onStrategy ? strategyId || null : null,
       });
       if (!onStrategy && !datasetId) delete body.dataset_id;
@@ -144,7 +150,7 @@ export function MonitorFormModal({
 
         <fieldset className="flex flex-col gap-3 rounded-xl bg-background-secondary-default p-3">
           <legend className="sr-only">{t("mon.target")}</legend>
-          {kind === "indicator_psi" && !editing && (
+          {INDICATOR_KINDS.has(kind) && !editing && (
             <SegmentedControl
               aria-label={t("mon.indicators")}
               selectedKeys={new Set([useFeatures ? "model" : "pick"])}
@@ -215,6 +221,20 @@ export function MonitorFormModal({
             <div className="grid gap-3 sm:grid-cols-2">
               <Input label={`${t("mon.reference")} · ${t("mon.referenceStart")}`} placeholder="2026-01" inputDir="ltr" value={refStart} onChange={setRefStart} hint={t("mon.referenceAuto")} />
               <Input label={t("mon.referenceEnd")} placeholder="2026-06" inputDir="ltr" value={refEnd} onChange={setRefEnd} />
+              {kind === "indicator_iv" && (
+                <>
+                  <Input
+                    label={t("mon.windowMonths")}
+                    type="number"
+                    inputDir="ltr"
+                    value={windowMonths}
+                    onChange={setWindowMonths}
+                    hint={t("mon.windowMonthsHint")}
+                    isInvalid={invalid.includes("params.window_months")}
+                  />
+                  <Input label={t("mon.minIv")} type="number" inputDir="ltr" value={minIv} onChange={setMinIv} hint={t("mon.minIvHint")} isInvalid={invalid.includes("params.min_iv")} />
+                </>
+              )}
             </div>
           )}
         </fieldset>

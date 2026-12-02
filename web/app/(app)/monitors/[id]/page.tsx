@@ -12,7 +12,7 @@ import { STATUS_CHIP } from "@/components/kivi/alerts-list";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
 import { ApprovalTrendChart, RuleShiftChart, RunHistoryChart } from "@/components/kivi/charts/monitoring";
-import { DiscriminationChart, HeatmapScale, PsiBars, PsiHeatmap } from "@/components/kivi/charts/stability";
+import { DiscriminationChart, HeatmapScale, IvScale, ivDropClass, PsiBars, PsiHeatmap } from "@/components/kivi/charts/stability";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { MonitorFormModal } from "@/components/kivi/monitor-form";
@@ -48,6 +48,10 @@ function Tile({ label, value, caption }: { label: string; value: string; caption
 }
 
 const nameOf = (item: { name: string; name_en?: string | null }, i18n: I18n) => (i18n.locale === "en-US" && item.name_en ? item.name_en : item.name);
+
+/** "a（reason）、b（reason）" in Chinese, "a (reason), b (reason)" in English. */
+const listSkipped = (items: { code: string; note: string }[], i18n: I18n) =>
+  i18n.locale === "en-US" ? items.map((s) => `${s.code} (${s.note})`).join(", ") : items.map((s) => `${s.code}（${s.note}）`).join("、");
 
 function LatestResult({ monitor, run }: { monitor: MonitorDetail; run: MonitorRunDetail }) {
   const i18n = useI18n();
@@ -102,7 +106,7 @@ function LatestResult({ monitor, run }: { monitor: MonitorDetail; run: MonitorRu
       <ChartPanel
         title={t("mon.latest")}
         description={`${description}${d.worst ? ` · ${t("mon.worst", { name: nameOf(d.worst, i18n) })}` : ""}${
-          d.skipped?.length ? ` · ${t("mon.skipped", { items: d.skipped.map((s) => `${s.code}（${t(`mon.skipReasons.${s.reason}`)}）`).join("、") })}` : ""
+          d.skipped?.length ? ` · ${t("mon.skipped", { items: listSkipped(d.skipped.map((s) => ({ code: s.code, note: t(`mon.skipReasons.${s.reason}`) })), i18n) })}` : ""
         }`}
         legend={<HeatmapScale thresholds={th} />}
         chartClassName="h-auto"
@@ -117,6 +121,79 @@ function LatestResult({ monitor, run }: { monitor: MonitorDetail; run: MonitorRu
           />
         }
       />
+    );
+  }
+  if (monitor.kind === "indicator_iv") {
+    const months = series.map((s) => s.period);
+    const rows = d.indicators ?? [];
+    const features = rows.map((row) => ({ name: row.code, label: { zh: row.name, en: row.name_en ?? row.name }, values: row.values, reference: row.reference ?? null }));
+    const n = d.window_size ?? d.window_months ?? 3;
+    // Runs saved before the reference used same-size windows carry no reference_windows.
+    const basis =
+      d.reference_windows === undefined ? "" : ` · ${d.reference_windows ? t("mon.ivBasisWindows", { count: d.reference_windows }) : t("mon.ivBasisPooled")}`;
+    const window = d.window ? `${i18n.month(d.window[0], true)} – ${i18n.month(d.window[1], true)}` : period;
+    const f2 = (v: number | null | undefined) => i18n.num(v ?? null, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const skipped = d.skipped?.length
+      ? ` · ${t("mon.skipped", {
+          items: listSkipped(
+            d.skipped.map((s) => ({ code: s.code, note: `${t(`mon.skipReasons.${s.reason}`)}${s.reference != null ? ` ${f2(s.reference)}` : ""}` })),
+            i18n,
+          ),
+        })}`
+      : "";
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Tile
+            label={`IV · ${t("stability.reference")}`}
+            value={f3(d.worst?.reference)}
+            caption={`${d.worst ? nameOf(d.worst, i18n) : "—"} · ${reference}`}
+          />
+          <Tile label={`IV · ${window}`} value={f3(d.worst?.current)} caption={t("mon.ivWindow", { n })} />
+          <Tile
+            label={t("mon.valueLabel.indicator_iv")}
+            value={formatValue("indicator_iv", run.value, i18n)}
+            caption={`${t("mon.warn")} ${formatThreshold("indicator_iv", th.warn, i18n)}`}
+          />
+        </div>
+        <ChartPanel
+          title={t("mon.latest")}
+          description={`${t("mon.ivDesc", { n, window, reference })}${skipped}${basis}`}
+          legend={<IvScale thresholds={th} />}
+          chartClassName="h-auto"
+          chart={
+            <PsiHeatmap
+              features={features}
+              months={months}
+              monthly={series.map((s) => ({ in_reference: !!s.in_reference }))}
+              thresholds={th}
+              metric="IV"
+              classify={(value, row) => ivDropClass(value, row.reference, th)}
+            />
+          }
+          table={
+            <DataTable
+              columns={[
+                { key: "feature", label: t("stability.feature") },
+                { key: "reference", label: t("stability.ivReference"), align: "end" },
+                { key: "range", label: t("stability.ivRange"), align: "end" },
+                { key: "current", label: t("stability.ivCurrent"), align: "end" },
+                { key: "change", label: t("stability.ivChange"), align: "end" },
+              ]}
+              rows={rows.map((row) => ({
+                key: row.code,
+                cells: {
+                  feature: nameOf(row, i18n),
+                  reference: f3(row.reference),
+                  range: row.reference_range ? `${f3(row.reference_range[0])} – ${f3(row.reference_range[1])}` : "—",
+                  current: f3(row.current),
+                  change: formatValue("indicator_iv", row.drop, i18n),
+                },
+              }))}
+            />
+          }
+        />
+      </div>
     );
   }
   if (monitor.kind === "model_ks") {

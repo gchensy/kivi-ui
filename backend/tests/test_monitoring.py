@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from conftest import loan_frame, upload
 from fastapi.testclient import TestClient
+from kivi.woe import woe_table
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
@@ -541,6 +542,118 @@ def test_model_inputs_are_matched_by_header(users, model, db):
         assert series[decoy["id"]] == series[same["id"]], kind
 
 
+def iv_of(groups: pd.Series, target: pd.Series) -> float:
+    """The IV of `groups` on the known outcomes, as kivi's woe_table measures it."""
+    known = target.notna()
+    return float(woe_table(groups[known], target[known])["iv"].sum())
+
+
+def test_indicator_iv_on_the_model_inputs(users, model, db):
+    monitor = create(users.ana, "indicator_iv", model_id=model.model["id"])
+    assert monitor["dataset"]["id"] == model.dataset["id"]
+    assert monitor["thresholds"] == {"warn": 0.4, "alert": 0.6}
+    assert "window_months" not in monitor["params"] and "min_iv" not in monitor["params"]
+    got = run(users.ana, monitor)
+    assert got["status"] == "done", got
+    detail = got["detail"]
+    assert (detail["reference"], detail["period"], detail["window"]) == (
+        ["2026-01", "2026-03"],
+        "2026-06",
+        ["2026-04", "2026-06"],
+    )
+    assert (detail["window_months"], detail["min_iv"], detail["skipped"]) == (3, 0.1, [])
+    # The only full window inside Jan-Mar is Jan-Mar itself, so the reference is that window's IV.
+    assert (detail["reference_windows"], detail["window_size"]) == (1, 3)
+
+    frame, month = stored(db, model.dataset, ["income", "c8", "target"])
+    y = store.labels(db.get(Dataset, uuid.UUID(model.dataset["id"])), frame)
+    reference = month.isin(MONTHS[:3])
+    expected = {}
+    for f in model.version["result"]["features"]:
+        groups = binning.Rule.from_dict(f["rule"]).assign(frame[f["column"]])
+        base = iv_of(groups[reference], y[reference])
+        # Each month pools the last three labelled months up to it; the first two have no full window.
+        windows = [month.isin(MONTHS[i - 2 : i + 1]) for i in range(2, len(MONTHS))]
+        values = [None, None] + [iv_of(groups[w], y[w]) for w in windows]
+        expected[f["code"]] = (base, values)
+    rows = {r["code"]: r for r in detail["indicators"]}
+    assert set(rows) == {"income", "c8"}
+    for code, (base, values) in expected.items():
+        row = rows[code]
+        assert row["reference"] == pytest.approx(base, abs=1e-6)
+        assert row["values"][:2] == [None, None]
+        assert row["values"][2:] == pytest.approx(values[2:], abs=1e-6)
+        assert row["current"] == pytest.approx(values[-1], abs=1e-6)
+        assert row["drop"] == pytest.approx(1 - values[-1] / base, abs=1e-5)
+        assert row["reference_range"] is None  # one reference window: no range
+    drops = [r["drop"] for r in detail["indicators"]]
+    assert drops == sorted(drops, reverse=True)  # the worst first
+    worst = detail["indicators"][0]
+    assert detail["worst"] == {k: worst[k] for k in ("code", "name", "name_en", "reference", "current")} | {
+        "value": worst["drop"]
+    }
+    assert got["value"] == worst["drop"]
+    assert got["level"] == checks.level_of("indicator_iv", got["value"], DEFAULT_THRESHOLDS["indicator_iv"])
+    series = detail["series"]
+    assert [s["in_reference"] for s in series] == [True, True, True, False, False, False]
+    assert [s["value"] for s in series[:2]] == [None, None] and "window" not in series[0]
+    assert [s["window"] for s in series[2:4]] == [["2026-01", "2026-03"], ["2026-02", "2026-04"]]
+    assert series[-1]["value"] == pytest.approx(worst["drop"], abs=1e-6)
+    assert [s["labelled"] for s in series] == [100] * 6
+
+    # June's labels are shuffled, so a one-month window sees the bins stop separating. The
+    # reference is now the mean of the three one-month windows Jan, Feb and Mar.
+    users.ana.patch(f"{API}/monitors/{monitor['id']}", json={"params": {"window_months": 1}})
+    got = run(users.ana, monitor)
+    detail = got["detail"]
+    assert detail["window"] == ["2026-06", "2026-06"] and detail["window_months"] == 1
+    assert detail["reference_windows"] == 3
+    june = month == "2026-06"
+    for row in detail["indicators"]:
+        f = next(f for f in model.version["result"]["features"] if f["code"] == row["code"])
+        groups = binning.Rule.from_dict(f["rule"]).assign(frame[f["column"]])
+        monthly = [iv_of(groups[month == m], y[month == m]) for m in MONTHS[:3]]
+        base = sum(monthly) / 3
+        assert row["reference"] == pytest.approx(base, abs=1e-6)
+        assert row["reference_range"] == pytest.approx([min(monthly), max(monthly)], abs=1e-6)
+        assert row["drop"] == pytest.approx(1 - iv_of(groups[june], y[june]) / base, abs=1e-5)
+    assert got["value"] > 0.6 and got["level"] == "alert"
+
+
+def test_indicator_iv_skips_weak_indicators_and_needs_labels(users, model, db):
+    ana = users.ana
+    # `responded` is a coin flip, far below the default reference IV of 0.1.
+    weak = {"indicator_ids": [model.indicators["responded"]["id"]]}
+    monitor = create(ana, "indicator_iv", dataset_id=model.dataset["id"], params=weak)
+    got = run(ana, monitor)
+    assert got["status"] == "failed" and got["detail"]["code"] == "weak_indicators"
+    [skipped] = got["detail"]["skipped"]
+    assert (skipped["code"], skipped["reason"]) == ("responded", "low_iv")
+    assert 0 < skipped["reference"] < 0.1
+
+    # With no floor it is checked.
+    url = f"{API}/monitors/{monitor['id']}"
+    ana.patch(url, json={"params": weak | {"min_iv": 0}})
+    got = run(ana, monitor)
+    assert got["status"] == "done" and [r["code"] for r in got["detail"]["indicators"]] == ["responded"]
+    assert got["detail"]["min_iv"] == 0 and got["detail"]["skipped"] == []
+
+    # Outcomes are needed: a sample without a target column cannot be checked.
+    unlabelled = upload(ana, csv(model.frame), name="no target").json()
+    cleared = ana.patch(f"{API}/datasets/{unlabelled['id']}", json={"clear": ["target_column"]})
+    assert cleared.json()["target_column"] is None
+    moved = ana.patch(url, json={"dataset_id": unlabelled["id"]})
+    assert moved.status_code == 200, moved.json()
+    assert failure(ana, monitor) == "no_target"
+
+    # Outcomes that end with the reference period leave nothing to compare.
+    early = model.frame.assign(target=model.frame.target.where(model.frame.apply_date < "2026-04"))
+    early_set = upload(ana, csv(early), name="early outcomes").json()
+    reference = {"reference": {"start": "2026-01", "end": "2026-03"}}
+    ana.patch(url, json={"dataset_id": early_set["id"], "params": weak | {"min_iv": 0} | reference})
+    assert failure(ana, monitor) == "no_labelled_months"
+
+
 # ---- Decision checks ------------------------------------------------------------------------------
 
 
@@ -829,6 +942,8 @@ def test_create_checks_the_target_of_each_kind(users, db):
     # Without an online version there is no training sample to default to.
     assert code("score_psi", model_id=m) == "dataset_required"
     assert code("indicator_psi", dataset_id=d) == "indicators_required"
+    assert code("indicator_iv", dataset_id=d) == "indicators_required"
+    assert code("indicator_iv", model_id=m, strategy_id=s, dataset_id=d) == "invalid_target"
     assert code("approval_rate") == "strategy_required"
     assert code("rule_hit_rate", strategy_id=s, model_id=m) == "invalid_target"
     assert code("approval_rate", strategy_id=s, dataset_id=d) == "invalid_target"
@@ -850,6 +965,8 @@ def test_create_checks_the_target_of_each_kind(users, db):
         {"schedule": {"freq": "daily", "hour": 24}},
         {"schedule": {"freq": "monthly"}},
         {"params": {"window_days": 0}},
+        {"params": {"window_months": 13}},
+        {"params": {"min_iv": 1.5}},
         {"params": {"reference": {"start": "2026-1", "end": "2026-02"}}},
         {"name": ""},
         {"kind": "bogus"},
@@ -1653,6 +1770,45 @@ def test_stability_stitches_the_latest_runs_of_one_model(users, db):
 # ---- Demo content ---------------------------------------------------------------------------------
 
 
+def test_stability_shows_the_feature_iv(users, db):
+    retail, _ = online_model(db, "RETAIL_APP", datetime.now(UTC))
+    iv = make_monitor(db, "indicator_iv", model_id=retail.id, thresholds={"warn": 0.25, "alert": 0.4})
+    add_run(
+        db,
+        iv,
+        value=0.3,
+        level="warn",
+        detail={
+            "reference": ["2026-01", "2026-02"],
+            "window_months": 2,
+            "series": [
+                {"period": "2026-02", "value": 0.0, "in_reference": True, "rows": 50},
+                {"period": "2026-03", "value": 0.3, "in_reference": False, "rows": 60},
+            ],
+            "indicators": [
+                {
+                    "code": "income",
+                    "name": "月收入",
+                    "name_en": "Income",
+                    "reference": 0.4,
+                    "values": [0.4, 0.28],
+                }
+            ],
+        },
+    )
+    got = users.ana.get(f"{API}/stability").json()
+    assert got["months"] == ["2026-02", "2026-03"]
+    assert got["feature_iv"] == [
+        {"name": "income", "label": {"zh": "月收入", "en": "Income"}, "values": [0.4, 0.28], "reference": 0.4}
+    ]
+    assert (got["iv_thresholds"], got["iv_window"], got["feature_psi"]) == (
+        {"warn": 0.25, "alert": 0.4},
+        2,
+        [],
+    )
+    assert set(got["monitors"]) == {"indicator_iv"}
+
+
 def test_seed_monitors_is_idempotent(make_user, db):
     admin, analyst = make_user("root", Role.admin), make_user("analyst")
     assert seed_monitors(db, admin, analyst) == []  # nothing to watch yet
@@ -1665,6 +1821,7 @@ def test_seed_monitors_is_idempotent(make_user, db):
         "score_psi",
         "model_ks",
         "indicator_psi",
+        "indicator_iv",
         "approval_rate",
         "rule_hit_rate",
     ]
@@ -1681,7 +1838,7 @@ def test_seed_monitors_is_idempotent(make_user, db):
     assert {r.trigger for r in runs} == {"seed"}
     by_kind = {m.kind: m for m in monitors}
     status = {m.kind: next(r for r in runs if r.monitor_id == m.id) for m in monitors}
-    assert all(status[k].status == "done" for k in ("score_psi", "model_ks", "indicator_psi"))
+    assert all(status[k].status == "done" for k in ("score_psi", "model_ks", "indicator_psi", "indicator_iv"))
     # The demo decisions end on the seed date, so the decision checks need it to be recent.
     for kind in ("approval_rate", "rule_hit_rate"):
         assert status[kind].status == "done" or status[kind].code == "too_few_requests", kind
@@ -1699,8 +1856,8 @@ def test_seed_monitors_is_idempotent(make_user, db):
     assert alert.detail["worst"]["code"] == "inquiries_6m"
 
     assert seed_monitors(db, admin, analyst) == []
-    assert db.scalar(select(func.count()).select_from(Monitor)) == 5
-    assert db.scalar(select(func.count()).select_from(MonitorRun)) == 5
+    assert db.scalar(select(func.count()).select_from(Monitor)) == 6
+    assert db.scalar(select(func.count()).select_from(MonitorRun)) == 6
     # Refreshing the demo takes its monitors with it.
     refresh(db)
     db.expire_all()

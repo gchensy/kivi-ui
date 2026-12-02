@@ -36,6 +36,7 @@ import { useI18n } from "@/lib/i18n/provider";
 import { useSignOut } from "@/lib/queries";
 import type { User } from "@/lib/types";
 import { cx } from "@/utils/cx";
+import { isApplePlatform, isModShortcut } from "@/utils/shortcut";
 
 import { LocaleToggle } from "./locale-toggle";
 import { KiviMark } from "./logo";
@@ -114,7 +115,7 @@ const noSubscribe = () => () => {};
 function useIsMac() {
   return useSyncExternalStore(
     noSubscribe,
-    () => /Mac|iPhone|iPad/.test(navigator.platform),
+    isApplePlatform,
     () => false,
   );
 }
@@ -279,7 +280,7 @@ export function Sidebar({
   useEffect(() => {
     if (mobile) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "l") return;
+      if (!isModShortcut(event, "l")) return;
       if (!asideRef.current?.offsetParent) return;
       event.preventDefault();
       activateSearch();

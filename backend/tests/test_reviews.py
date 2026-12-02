@@ -1,9 +1,11 @@
 """The reviewers' inbox (/reviews) and training progress reporting."""
 
+import uuid
 from types import SimpleNamespace
 
 import pytest
 from conftest import loan_csv, loan_frame, upload
+from sqlalchemy import func, text, update
 
 from kivi_ui import jobs
 from kivi_ui.analytics.training import Candidate, TrainConfig, train
@@ -124,3 +126,45 @@ def test_report_progress_is_visible_before_the_job_ends(db):
     jobs.report_progress(job.id, 7)
     db.expire_all()
     assert db.get(Job, job.id).progress == 1
+
+
+def test_any_viewer_follows_training_progress_on_the_version(users, make_user, login):
+    make_user("bob")
+    bob = login("bob")
+    dataset = upload(users.ana, loan_csv(rows=600)).json()
+    body = {"dataset_id": dataset["id"], "columns": ["income", "city"]}
+    indicators = users.ana.post(f"{API}/indicators/import", json=body).json()
+    model = users.ana.post(f"{API}/models", json={"code": "retail_app", "name": "零售申请评分卡"}).json()
+    body = {"dataset_id": dataset["id"], "indicator_ids": [i["id"] for i in indicators], "config": {}}
+    version = users.ana.post(f"{API}/models/{model['id']}/versions", json=body).json()
+
+    # bob did not start the job, so /jobs/{id} is not his to read; the version carries its state.
+    assert bob.get(f"{API}/jobs/{version['job_id']}").status_code == 404
+    detail = bob.get(f"{API}/model-versions/{version['id']}").json()
+    assert detail["training"] == {"status": "queued", "progress": 0.0}
+    jobs.report_progress(version["job_id"], 0.6)
+    training = bob.get(f"{API}/model-versions/{version['id']}").json()["training"]
+    assert training["progress"] == pytest.approx(0.6)
+
+    assert jobs.run_pending() == 1
+    done = bob.get(f"{API}/model-versions/{version['id']}").json()
+    assert done["status"] == "draft" and done["training"] is None
+
+
+def test_a_failed_progress_write_does_not_fail_the_job(monkeypatch):
+    def broken():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(jobs, "get_sessionmaker", broken)
+    jobs.report_progress(uuid.uuid4(), 0.5)  # logged, not raised
+
+
+def test_a_requeued_job_starts_its_progress_again(db):
+    job = Job(kind="no_such_kind", params={}, status="running", progress=0.7)
+    db.add(job)
+    db.commit()
+    db.execute(update(Job).where(Job.id == job.id).values(started_at=func.now() - text("interval '2 hours'")))
+    db.commit()
+    jobs.requeue_stale(minutes=30)
+    db.expire_all()
+    assert (db.get(Job, job.id).status, db.get(Job, job.id).progress) == ("queued", 0)

@@ -99,6 +99,7 @@ const zh = {
     view: "查看",
     viewAll: "查看全部预警",
     manage: "去处理",
+    loadFailed: "部分待办没有加载出来",
   },
   fields: {
     column: "数据字段",
@@ -1256,6 +1257,7 @@ const en: Messages = {
     view: "View",
     viewAll: "View all alerts",
     manage: "Handle",
+    loadFailed: "Some items couldn't load",
   },
   fields: {
     column: "Dataset columns",

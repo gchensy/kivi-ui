@@ -3,9 +3,11 @@
 import {
   RiAlarmWarningFill,
   RiCheckDoubleLine,
+  RiErrorWarningLine,
   RiFlowChart,
   RiNotificationLine,
   RiNotificationOffLine,
+  RiRefreshLine,
   RiStackLine,
   RiUserAddLine,
 } from "@remixicon/react";
@@ -116,7 +118,17 @@ export function InboxBell() {
     ),
   ].sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
 
+  // Each source loads its newest 20; tab counts use the totals the API reports.
+  const totals: Record<Exclude<Tab, "all">, number> = {
+    alerts: alerts.data?.total ?? 0,
+    reviews: isAdmin ? (reviews.data?.length ?? 0) : 0,
+    users: isAdmin ? (users.data?.total ?? 0) : 0,
+  };
+  const loaded = (key: Exclude<Tab, "all">) => entries.filter((entry) => entry.tab === key).length;
+  const failed = [alerts, ...(isAdmin ? [reviews, users] : [])].filter((query) => query.isError);
+  // Unread counts what the list shows, so marking it read clears the badge.
   const unread = entries.filter((entry) => !seen.has(entry.id));
+  const unreadCount = unread.length;
   const markRead = (ids: string[]) => {
     const next = new Set([...seen, ...ids]);
     setSeen(next);
@@ -124,8 +136,9 @@ export function InboxBell() {
   };
   const tabs: Tab[] = isAdmin ? ["all", "alerts", "reviews", "users"] : ["all", "alerts"];
   const shown = tab === "all" ? entries : entries.filter((entry) => entry.tab === tab);
-  const count = (key: Tab) => (key === "all" ? entries.length : entries.filter((entry) => entry.tab === key).length);
-  const label = unread.length ? `${t("inbox.open")} · ${t("inbox.unread", { n: unread.length })}` : t("inbox.open");
+  const count = (key: Tab) => (key === "all" ? totals.alerts + totals.reviews + totals.users : totals[key]);
+  const label = unreadCount ? `${t("inbox.open")} · ${t("inbox.unread", { n: unreadCount })}` : t("inbox.open");
+  const moreAlerts = (tab === "all" || tab === "alerts") && totals.alerts > loaded("alerts");
 
   return (
     <>
@@ -137,11 +150,15 @@ export function InboxBell() {
           aria-label={label}
           aria-expanded={isOpen}
           aria-haspopup="dialog"
-          onClick={() => setIsOpen((open) => !open)}
+          onClick={() => {
+            // Opening reloads the sources, so the list is current when it shows.
+            if (!isOpen) [alerts, ...(isAdmin ? [reviews, users] : [])].forEach((query) => void query.refetch());
+            setIsOpen((open) => !open);
+          }}
         />
-        {unread.length > 0 && (
+        {unreadCount > 0 && (
           <span className="pointer-events-none absolute start-[18px] top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full border-[1.5px] border-background-primary-default bg-red-600 px-0.5 group-hover:border-0">
-            <span className="text-center text-[10px] leading-4 font-bold text-white">{unread.length > 99 ? "99+" : unread.length}</span>
+            <span className="text-center text-[10px] leading-4 font-bold text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>
           </span>
         )}
       </span>
@@ -162,7 +179,7 @@ export function InboxBell() {
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <h2 className="text-title-3-medium text-text-primary">{t("inbox.title")}</h2>
                   <p className="text-body-regular text-text-secondary">
-                    {unread.length ? t("inbox.unread", { n: unread.length }) : t("inbox.allRead")}
+                    {failed.length ? t("inbox.loadFailed") : unreadCount ? t("inbox.unread", { n: unreadCount }) : t("inbox.allRead")}
                   </p>
                 </div>
                 <Button variant="ghost" size="small" leadingIcon={RiCheckDoubleLine} disabled={!unread.length} onClick={() => markRead(entries.map((e) => e.id))}>
@@ -191,7 +208,18 @@ export function InboxBell() {
             </div>
             <div className="p-1.5">
               <div className="max-h-[480px] overflow-y-auto overscroll-contain rounded-2xl bg-background-secondary-default p-2">
-                {shown.length === 0 ? (
+                {failed.length > 0 && (
+                  <div role="alert" className="mb-2 flex items-center justify-between gap-3 rounded-notification-card bg-notification-error-background px-3 py-2.5">
+                    <span className="flex items-center gap-2 text-body-2-medium text-notification-error-foreground">
+                      <RiErrorWarningLine className="size-4 shrink-0" aria-hidden />
+                      {t("inbox.loadFailed")}
+                    </span>
+                    <Button size="small" variant="secondary" leadingIcon={RiRefreshLine} onClick={() => failed.forEach((query) => void query.refetch())}>
+                      {t("common.retry")}
+                    </Button>
+                  </div>
+                )}
+                {shown.length === 0 && failed.length > 0 ? null : shown.length === 0 ? (
                   <div className="flex min-h-56 flex-col items-center justify-center gap-2 rounded-2xl bg-background-primary-default px-6 text-center">
                     <span className="flex size-11 items-center justify-center rounded-full bg-background-secondary-default text-foreground-icon-secondary">
                       <RiNotificationOffLine className="size-5" aria-hidden />
@@ -239,6 +267,19 @@ export function InboxBell() {
                       );
                     })}
                   </ul>
+                )}
+                {moreAlerts && (
+                  <Button
+                    size="small"
+                    variant="ghost"
+                    className="mt-2 w-full"
+                    onClick={() => {
+                      setIsOpen(false);
+                      router.push("/alerts");
+                    }}
+                  >
+                    {t("inbox.viewAll")} · {totals.alerts}
+                  </Button>
                 )}
               </div>
             </div>

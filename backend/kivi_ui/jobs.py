@@ -50,16 +50,20 @@ def report_progress(job_id: uuid.UUID, share: float) -> None:
 
     The handler's session holds its work uncommitted until the job ends, so
     progress written there would stay invisible to anyone polling the job.
+    Best effort: a failed write is logged and never fails the job itself.
     """
-    with get_sessionmaker()() as db:
-        db.execute(update(Job).where(Job.id == job_id).values(progress=min(max(share, 0.0), 1.0)))
-        db.commit()
+    try:
+        with get_sessionmaker()() as db:
+            db.execute(update(Job).where(Job.id == job_id).values(progress=min(max(share, 0.0), 1.0)))
+            db.commit()
+    except Exception:  # noqa: BLE001 - progress is advisory
+        log.warning("could not record progress for job %s", job_id, exc_info=True)
 
 
 def _claim(db: Session) -> Job | None:
     job_id = db.execute(
         text(
-            "UPDATE jobs SET status = 'running', started_at = now() WHERE id = ("
+            "UPDATE jobs SET status = 'running', started_at = now(), progress = 0 WHERE id = ("
             " SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at"
             " FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id"
         )
@@ -143,7 +147,7 @@ def requeue_stale(minutes: int = 30) -> None:
             .where(
                 Job.status == "running", Job.started_at < text(f"now() - interval '{int(minutes)} minutes'")
             )
-            .values(status="queued", started_at=None)
+            .values(status="queued", started_at=None, progress=0.0)
         )
         db.commit()
 

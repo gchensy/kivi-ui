@@ -259,6 +259,12 @@ class ModelVersion(Base):
     reviews: Mapped[list["ModelReview"]] = relationship(
         back_populates="version", cascade="all, delete-orphan", order_by="ModelReview.id"
     )
+    job: Mapped[Job | None] = relationship(viewonly=True)
+
+    @property
+    def training(self) -> Job | None:
+        """The training job while the version trains, so every viewer can follow its progress."""
+        return self.job if self.status == "training" else None
 
 
 class ModelReview(Base):

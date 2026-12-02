@@ -111,8 +111,17 @@ class ModelRef(BaseModel):
     scene: str
 
 
+class TrainingState(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    status: str
+    progress: float
+
+
 class VersionDetail(VersionSummary):
     model: ModelRef
+    # The training job's state while the version trains; /jobs/{id} is its creator's only.
+    training: TrainingState | None = None
     config: dict[str, Any]
     result: dict[str, Any]
     notes: str

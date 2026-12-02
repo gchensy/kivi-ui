@@ -419,6 +419,8 @@ export interface VersionDetail extends VersionSummary {
   submitter: Person | null;
   approver: Person | null;
   reviews: { action: string; actor: Person | null; comment: string; created_at: string }[];
+  /** The training job's state while the version trains. */
+  training: { status: Job["status"]; progress: number } | null;
 }
 
 export interface RiskModel {

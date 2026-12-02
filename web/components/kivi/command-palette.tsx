@@ -14,7 +14,7 @@ import {
 } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import type { ComponentType } from "react";
+import { useEffect, type ComponentType } from "react";
 
 import { applyThemeWithTransition, useThemeMode } from "@/components/application/theme/theme-toggle";
 import { CommandPalette, CommandPaletteItem, CommandPaletteSection } from "@/components/base/command-palette/command-palette";
@@ -24,6 +24,7 @@ import { useI18n } from "@/lib/i18n/provider";
 import { indicatorName } from "@/lib/indicators";
 import { useSignOut } from "@/lib/queries";
 import type { Dataset, IndicatorPage, MonitorItem, RiskList, RiskModel, StrategyItem, User } from "@/lib/types";
+import { isModShortcut } from "@/utils/shortcut";
 
 import { navEntryFor, navGroups } from "./sidebar";
 
@@ -77,6 +78,21 @@ export function KiviCommandPalette({
   const strategies = useRecords<StrategyItem[]>(["strategies"], "/strategies", isOpen);
   const lists = useRecords<RiskList[]>(["risk-lists"], "/risk-lists", isOpen);
   const monitors = useRecords<MonitorItem[]>(["monitors"], "/monitors", isOpen);
+
+  // ⌘K on Apple keyboards, Ctrl+K elsewhere; BoardUI's own handler would take either, Shift held or not.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isModShortcut(event, "k")) return;
+      event.preventDefault();
+      // A held key repeats; only the first press toggles.
+      if (event.repeat) return;
+      if (!isOpen) onQueryChange("");
+      onOpenChange(!isOpen);
+    };
+    // Capture phase: inside the open palette, React Aria stops keys from bubbling.
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isOpen, onOpenChange, onQueryChange]);
 
   const go = (href: string) => () => router.push(href);
   const name = (item: { name: string; name_en: string | null }) => indicatorName(item, locale);
@@ -149,6 +165,7 @@ export function KiviCommandPalette({
 
   return (
     <CommandPalette
+      shortcut={false}
       isOpen={isOpen}
       onOpenChange={onOpenChange}
       inputValue={query}

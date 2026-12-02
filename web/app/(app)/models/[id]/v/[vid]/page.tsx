@@ -202,18 +202,16 @@ const TRAINING_STAGES = [
   ["fit", Infinity],
 ] as const;
 
-/** The training job's progress: a sweeping bar while it waits in the queue, then the step it is on. */
-function TrainingProgress({ jobId }: { jobId: string | null }) {
-  const i18n = useI18n();
-  const { t } = i18n;
-  const job = useQuery({
-    queryKey: ["jobs", jobId],
-    queryFn: ({ signal }) => api<Job>(`/jobs/${jobId}`, { signal }),
-    enabled: Boolean(jobId),
-    refetchInterval: 1000,
-  });
-  const share = job.data?.progress ?? 0;
-  const waiting = !job.data || job.data.status === "queued";
+/**
+ * The training job's progress: a sweeping bar while it waits in the queue,
+ * then the step it is on. It reads the version detail, which the page already
+ * polls while the version trains, so every viewer sees it, not only the job's
+ * creator.
+ */
+function TrainingProgress({ training }: { training: VersionDetail["training"] }) {
+  const { t } = useI18n();
+  const share = training?.progress ?? 0;
+  const waiting = !training || training.status === "queued";
   const stage = TRAINING_STAGES.find(([, end]) => share < end)?.[0] ?? "fit";
   return (
     <ProgressBar
@@ -293,7 +291,7 @@ export default function VersionPage() {
 
       {version.status === "training" && (
         <Panel title={t("mdl.trainingTitle")}>
-          <TrainingProgress jobId={version.job_id} />
+          <TrainingProgress training={version.training} />
         </Panel>
       )}
       {version.status === "failed" && (
@@ -574,6 +572,7 @@ export default function VersionPage() {
           setAction(null);
           client.setQueryData(["versions", v.id], v);
           client.invalidateQueries({ queryKey: ["models"] });
+          client.invalidateQueries({ queryKey: ["reviews"] });
           toast.success(`${t(`mdl.reviewActions.${done}`)} · v${v.version}`);
         }}
       />

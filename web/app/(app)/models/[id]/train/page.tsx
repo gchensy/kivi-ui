@@ -55,7 +55,10 @@ function Step({ n, title, description, children }: { n: number; title: string; d
   );
 }
 
-/** A setting with steppers that keep to its range; clearing the box keeps the last value. */
+/**
+ * A setting with steppers that keep to its range; clearing the box keeps the last value.
+ * Steps are as fine as the backend accepts, because React Aria snaps typed values to them.
+ */
 function Setting({ label, value, onChange, step = 1, min, max }: { label: string; value: number; onChange: (v: number) => void; step?: number; min?: number; max?: number }) {
   return (
     <NumberField
@@ -251,9 +254,9 @@ export default function TrainPage() {
       <Step n={3} title={t("mdl.step3")} description={t("mdl.step3Desc")}>
         <div className="flex flex-col gap-5">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Setting label={t("mdl.ivMin")} value={config.iv_min} step={0.01} min={0} max={1} onChange={(v) => set("iv_min", v)} />
-            <Setting label={t("mdl.vifMax")} value={config.vif_max} step={0.5} min={1} max={100} onChange={(v) => set("vif_max", v)} />
-            <Setting label={t("mdl.pMax")} value={config.p_max} step={0.005} min={0.005} max={1} onChange={(v) => set("p_max", v)} />
+            <Setting label={t("mdl.ivMin")} value={config.iv_min} step={0.001} min={0} max={1} onChange={(v) => set("iv_min", v)} />
+            <Setting label={t("mdl.vifMax")} value={config.vif_max} step={0.1} min={1} max={100} onChange={(v) => set("vif_max", v)} />
+            <Setting label={t("mdl.pMax")} value={config.p_max} step={0.001} min={0.001} max={1} onChange={(v) => set("p_max", v)} />
             <Setting label={t("mdl.maxFeatures")} value={config.max_features} min={1} max={40} onChange={(v) => set("max_features", Math.round(v))} />
           </div>
           <Switch isSelected={config.require_positive} onChange={(on) => set("require_positive", on)}>
@@ -261,8 +264,8 @@ export default function TrainPage() {
           </Switch>
           <div className="grid gap-4 sm:grid-cols-3">
             <Setting label={t("mdl.baseScore")} value={config.base_score} min={100} max={1000} onChange={(v) => set("base_score", Math.round(v))} />
-            <Setting label={t("mdl.baseOdds")} value={config.base_odds} min={1} max={1000} onChange={(v) => set("base_odds", v)} />
-            <Setting label={t("mdl.pdo")} value={config.pdo} min={1} max={200} onChange={(v) => set("pdo", v)} />
+            <Setting label={t("mdl.baseOdds")} value={config.base_odds} step={0.1} min={0.1} max={1000} onChange={(v) => set("base_odds", v)} />
+            <Setting label={t("mdl.pdo")} value={config.pdo} step={0.1} min={0.1} max={200} onChange={(v) => set("pdo", v)} />
           </div>
           <p className="text-body-2-regular text-text-tertiary">{t("mdl.scalePreview", { base: config.base_score, odds: config.base_odds, pdo: config.pdo })}</p>
           <Textarea label={t("mdl.notes")} value={notes} onChange={setNotes} rows={2} />

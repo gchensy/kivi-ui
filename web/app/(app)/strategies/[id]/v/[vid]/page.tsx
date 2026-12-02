@@ -730,7 +730,7 @@ export default function StrategyVersionPage() {
                 onAdd={(rules) => {
                   setDraft({ ...draft, rules: [...draft.rules, ...rules] });
                   setTab("rules");
-                  setNotice(t("stg.mineAdded", { n: rules.length }));
+                  toast.success(t("stg.mineAdded", { n: rules.length }));
                 }}
               />
             </TabPanel>
@@ -771,6 +771,7 @@ export default function StrategyVersionPage() {
           const done = action;
           setAction(null);
           update(v);
+          client.invalidateQueries({ queryKey: ["reviews"] });
           toast.success(`${t(`mdl.reviewActions.${done}`)} · v${v.version}`);
         }}
       />

@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from kivi.datasets import Dataset as KiviDatasets
+from kivi.datasets import load_bank
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -82,7 +82,7 @@ def seed_datasets(db: Session, owner: User | None, as_of: date | None = None) ->
     if not db.scalar(select(Dataset.id).where(Dataset.name == BANK)):
         create_dataset(
             db,
-            KiviDatasets.bank_data(),
+            load_bank(),
             name=BANK,
             owner=owner,
             source="demo",

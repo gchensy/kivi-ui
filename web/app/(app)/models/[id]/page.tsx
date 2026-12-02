@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/kivi/app-shell";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { VersionStatusChip } from "@/components/kivi/model-status";
 import { Panel } from "@/components/kivi/panel";
+import { SortHeader, useSortedRows } from "@/components/kivi/sort";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/provider";
@@ -26,8 +27,18 @@ export default function ModelPage() {
   const me = useMe();
   const query = useModel(id);
   const [deleting, setDeleting] = useState(false);
+  const versions = useSortedRows(query.data?.versions ?? [], {
+    version: (v) => v.version,
+    status: (v) => t(`mdl.statuses.${v.status}`),
+    dataset: (v) => v.dataset?.name,
+    features: (v) => v.feature_count || null,
+    aucTest: (v) => v.auc_test,
+    aucOot: (v) => v.auc_oot,
+    ksOot: (v) => v.ks_oot,
+    author: (v) => v.created_at,
+  });
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
-  if (!query.data || !me.data) return <PageSkeleton />;
+  if (!query.data || !me.data) return <PageSkeleton variant="detail" />;
   const model = query.data;
   const canDelete = (me.data.role === "admin" || model.owner?.id === me.data.id) && !model.online;
   const f3 = (v: number | null) => i18n.num(v, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -63,18 +74,18 @@ export default function ModelPage() {
           <table className="bui-table bui-table-sm">
             <thead>
               <tr>
-                <th>{t("mdl.version")}</th>
-                <th>{t("mdl.status")}</th>
-                <th>{t("mdl.dataset")}</th>
-                <th className="!text-end">{t("mdl.features")}</th>
-                <th className="!text-end">AUC · {t("mdl.splits.test")}</th>
-                <th className="!text-end">AUC · OOT</th>
-                <th className="!text-end">KS · OOT</th>
-                <th>{t("mdl.author")}</th>
+                <SortHeader sort={versions.sort} column="version" first="descending">{t("mdl.version")}</SortHeader>
+                <SortHeader sort={versions.sort} column="status">{t("mdl.status")}</SortHeader>
+                <SortHeader sort={versions.sort} column="dataset">{t("mdl.dataset")}</SortHeader>
+                <SortHeader sort={versions.sort} column="features" first="descending" align="end">{t("mdl.features")}</SortHeader>
+                <SortHeader sort={versions.sort} column="aucTest" first="descending" align="end">AUC · {t("mdl.splits.test")}</SortHeader>
+                <SortHeader sort={versions.sort} column="aucOot" first="descending" align="end">AUC · OOT</SortHeader>
+                <SortHeader sort={versions.sort} column="ksOot" first="descending" align="end">KS · OOT</SortHeader>
+                <SortHeader sort={versions.sort} column="author" first="descending">{t("mdl.author")}</SortHeader>
               </tr>
             </thead>
             <tbody>
-              {model.versions.map((v) => (
+              {versions.rows.map((v) => (
                 <tr key={v.id} className="cursor-pointer hover:bg-background-secondary-hover" onClick={() => router.push(`/models/${model.id}/v/${v.id}`)}>
                   <td className="text-body-2-semibold text-text-primary">v{v.version}</td>
                   <td>

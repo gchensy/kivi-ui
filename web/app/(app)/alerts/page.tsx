@@ -11,12 +11,12 @@ import { Button } from "@/components/base/buttons/button";
 import { Pagination } from "@/components/base/pagination/pagination";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Textarea } from "@/components/base/textarea/textarea";
+import { toast } from "@/components/base/toast/toast";
 import { STATUS_CHIP } from "@/components/kivi/alerts-list";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
 import { alertText, formatThreshold, formatValue, KIND_ICON } from "@/components/kivi/monitoring";
-import { Notice } from "@/components/kivi/notice";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, Skeleton } from "@/components/kivi/states";
 import { StatusBadge } from "@/components/kivi/status";
@@ -175,7 +175,6 @@ function AlertsCentre() {
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<Set<number>>(new Set(focus ? [Number(focus)] : []));
   const [acting, setActing] = useState<{ alert: AlertItem; action: Action } | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const params = new URLSearchParams({ page: String(page), size: String(SIZE) });
   if (filter !== "all") params.set("status", filter);
   if (level) params.set("level", level);
@@ -274,12 +273,11 @@ function AlertsCentre() {
             client.invalidateQueries({ queryKey: ["alerts"] });
             client.invalidateQueries({ queryKey: ["overview"] });
             client.invalidateQueries({ queryKey: ["monitors"] });
-            setNotice(`#${a.id} ${t(`alr.status.${a.status}`)}`);
+            toast.success(`#${a.id} ${t(`alr.status.${a.status}`)}`);
             if (focus && Number(focus) === a.id && a.status === "resolved") router.replace("/alerts");
           }}
         />
       )}
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

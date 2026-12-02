@@ -8,6 +8,7 @@ import { useState } from "react";
 
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
+import { toast } from "@/components/base/toast/toast";
 import { STATUS_CHIP } from "@/components/kivi/alerts-list";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
@@ -17,7 +18,6 @@ import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { MonitorFormModal } from "@/components/kivi/monitor-form";
 import { formatThreshold, formatValue, KIND_ICON, levelFor, scheduleText } from "@/components/kivi/monitoring";
-import { Notice } from "@/components/kivi/notice";
 import { ChartPanel, DataTable, Panel } from "@/components/kivi/panel";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
 import { STATUS_COLOR, StatusBadge } from "@/components/kivi/status";
@@ -300,7 +300,6 @@ export default function MonitorPage() {
   const query = useMonitor(id);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const run = useMutation({
     mutationFn: () => api<MonitorDetail>(`/monitors/${id}/run`, { method: "POST" }),
     onSuccess: (m) => {
@@ -309,12 +308,12 @@ export default function MonitorPage() {
       client.invalidateQueries({ queryKey: ["alerts"] });
       client.invalidateQueries({ queryKey: ["overview"] });
       client.invalidateQueries({ queryKey: ["stability"] });
-      setNotice(t("mon.ran", { level: t(`alerts.${m.runs[0]?.level ?? "normal"}`) }));
+      toast.success(t("mon.ran", { level: t(`alerts.${m.runs[0]?.level ?? "normal"}`) }));
     },
   });
 
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
-  if (!query.data || !me.data) return <PageSkeleton />;
+  if (!query.data || !me.data) return <PageSkeleton variant="detail" />;
   const monitor = query.data;
   const Icon = KIND_ICON[monitor.kind];
   const canEdit = me.data.role === "admin" || monitor.owner?.id === me.data.id;
@@ -441,7 +440,7 @@ export default function MonitorPage() {
           onSaved={(m) => {
             client.setQueryData(["monitors", id], m);
             setEditing(false);
-            setNotice(t("settings.saved"));
+            toast.success(t("settings.saved"));
           }}
         />
       )}
@@ -458,7 +457,6 @@ export default function MonitorPage() {
           router.replace("/monitors");
         }}
       />
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

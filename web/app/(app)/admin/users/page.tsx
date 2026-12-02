@@ -21,10 +21,10 @@ import { Input } from "@/components/base/input/input";
 import { Pagination } from "@/components/base/pagination/pagination";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Select, SelectItem } from "@/components/base/select/select";
+import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
-import { Notice } from "@/components/kivi/notice";
 import { ErrorState, Skeleton } from "@/components/kivi/states";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { initials } from "@/lib/format";
@@ -133,7 +133,6 @@ export default function UsersPage() {
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<User | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -159,7 +158,7 @@ export default function UsersPage() {
       api<User>(`/users/${user.id}`, { method: "PATCH", body: changes }),
     onSuccess: (user) => {
       setActionError(null);
-      setNotice(t("users.updated", { name: user.display_name }));
+      toast.success(t("users.updated", { name: user.display_name }));
       refresh();
     },
     onError: (err) => setActionError(errorMessage(err, t)),
@@ -350,7 +349,7 @@ export default function UsersPage() {
         onClose={() => setCreating(false)}
         onCreated={(user) => {
           setCreating(false);
-          setNotice(t("users.created", { name: user.display_name }));
+          toast.success(t("users.created", { name: user.display_name }));
           refresh();
         }}
       />
@@ -359,10 +358,9 @@ export default function UsersPage() {
         onClose={() => setResetting(null)}
         onDone={(user) => {
           setResetting(null);
-          setNotice(t("users.reset", { name: user.display_name }));
+          toast.success(t("users.reset", { name: user.display_name }));
         }}
       />
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

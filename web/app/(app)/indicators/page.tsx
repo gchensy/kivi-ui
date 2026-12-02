@@ -17,6 +17,7 @@ import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
 import { ChartPanel, DataTable } from "@/components/kivi/panel";
 import { SelectField } from "@/components/kivi/select-field";
+import { SortHeader, useSortedRows } from "@/components/kivi/sort";
 import { ErrorState, Skeleton } from "@/components/kivi/states";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/provider";
@@ -142,6 +143,14 @@ export default function IndicatorsPage() {
   const total = Object.values(counts).reduce((a, b) => a + (b ?? 0), 0);
   const name = (item: IndicatorItem) => indicatorName(item, i18n.locale);
   const ranked = (data?.items ?? []).filter((i) => i.default_scheme).slice(0, 16);
+  const table = useSortedRows(data?.items ?? [], {
+    name: (item) => name(item),
+    category: (item) => t(`ind.categories.${item.category}`),
+    iv: (item) => item.default_scheme?.iv,
+    scheme: (item) => (item.default_scheme ? t(`ind.methods.${item.default_scheme.method}`) : null),
+    status: (item) => t(`ind.statuses.${item.status}`),
+    source: (item) => item.dataset?.name,
+  });
 
   return (
     <>
@@ -218,16 +227,16 @@ export default function IndicatorsPage() {
               <table className="bui-table bui-table-sm">
                 <thead>
                   <tr>
-                    <th>{t("ind.indicator")}</th>
-                    <th>{t("ind.category")}</th>
-                    <th className="!text-end">IV</th>
-                    <th>{t("ind.scheme")}</th>
-                    <th>{t("ind.status")}</th>
-                    <th>{t("ind.source")}</th>
+                    <SortHeader sort={table.sort} column="name">{t("ind.indicator")}</SortHeader>
+                    <SortHeader sort={table.sort} column="category">{t("ind.category")}</SortHeader>
+                    <SortHeader sort={table.sort} column="iv" first="descending" align="end">IV</SortHeader>
+                    <SortHeader sort={table.sort} column="scheme">{t("ind.scheme")}</SortHeader>
+                    <SortHeader sort={table.sort} column="status">{t("ind.status")}</SortHeader>
+                    <SortHeader sort={table.sort} column="source">{t("ind.source")}</SortHeader>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.items.map((item) => {
+                  {table.rows.map((item) => {
                     const scheme = item.default_scheme;
                     return (
                       <tr key={item.id} className="cursor-pointer hover:bg-background-secondary-hover" onClick={() => router.push(`/indicators/${item.id}`)}>

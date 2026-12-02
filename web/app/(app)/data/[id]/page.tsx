@@ -20,14 +20,15 @@ import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/base/tabs/tabs";
+import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { IvRankingChart } from "@/components/kivi/charts/indicators";
 import { MonthlyIntakeChart } from "@/components/kivi/charts/overview";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
-import { Notice } from "@/components/kivi/notice";
 import { ChartPanel, DataTable, MetricSwitch, Panel } from "@/components/kivi/panel";
 import { SelectField, type Option } from "@/components/kivi/select-field";
+import { SortHeader, useSortedRows } from "@/components/kivi/sort";
 import { StatTile } from "@/components/kivi/stat-tile";
 import { ErrorState, PageSkeleton, Skeleton } from "@/components/kivi/states";
 import { api, ApiError, errorMessage } from "@/lib/api";
@@ -150,6 +151,13 @@ function ColumnsTab({ dataset, canEdit, onSaved }: { dataset: DatasetDetail; can
     },
     onError: (err) => setError(errorMessage(err, t)),
   });
+  const columns = useSortedRows(dataset.columns, {
+    column: (c) => c.name,
+    type: (c) => t(`data.types.${c.dtype}`),
+    missing: (c) => c.missing_rate,
+    unique: (c) => c.unique_count,
+    iv: (c) => c.iv,
+  });
   const roleOptions = [
     { id: "feature", label: t("data.roles.feature") },
     { id: "ignore", label: t("data.roles.ignore") },
@@ -161,17 +169,17 @@ function ColumnsTab({ dataset, canEdit, onSaved }: { dataset: DatasetDetail; can
         <table className={`bui-table bui-table-sm ${role.isPending ? "opacity-60" : ""}`}>
           <thead>
             <tr>
-              <th>{t("data.column")}</th>
-              <th>{t("data.type")}</th>
+              <SortHeader sort={columns.sort} column="column">{t("data.column")}</SortHeader>
+              <SortHeader sort={columns.sort} column="type">{t("data.type")}</SortHeader>
               <th>{t("data.role")}</th>
-              <th className="!text-end">{t("data.missing")}</th>
-              <th className="!text-end">{t("data.unique")}</th>
-              <th className="!text-end">{t("data.iv")}</th>
+              <SortHeader sort={columns.sort} column="missing" first="descending" align="end">{t("data.missing")}</SortHeader>
+              <SortHeader sort={columns.sort} column="unique" first="descending" align="end">{t("data.unique")}</SortHeader>
+              <SortHeader sort={columns.sort} column="iv" first="descending" align="end">{t("data.iv")}</SortHeader>
               <th>{t("data.summary")}</th>
             </tr>
           </thead>
           <tbody>
-            {dataset.columns.map((c) => {
+            {columns.rows.map((c) => {
               const fixed = c.role === "target" || c.role === "date" || c.role === "id";
               return (
                 <tr key={c.column_name}>
@@ -290,6 +298,13 @@ function ScreeningTab({ dataset, onImported }: { dataset: DatasetDetail; onImpor
     onError: (err) => setError(errorMessage(err, t)),
   });
   const rows = run.data ?? [];
+  const screening = useSortedRows(rows, {
+    column: (r) => r.name,
+    type: (r) => t(`data.types.${r.dtype}`),
+    iv: (r) => r.iv,
+    trend: (r) => (r.trend ? t(`indicators.trends.${r.trend}`) : null),
+    missing: (r) => r.missing_rate,
+  });
   const items = rows
     .filter((r) => r.iv !== null)
     .slice(0, 15)
@@ -321,15 +336,15 @@ function ScreeningTab({ dataset, onImported }: { dataset: DatasetDetail; onImpor
                 <thead className="sticky top-0 z-10">
                   <tr>
                     <th className="w-8" />
-                    <th>{t("data.column")}</th>
-                    <th>{t("data.type")}</th>
-                    <th className="!text-end">{t("data.iv")}</th>
-                    <th>{t("indicators.trend")}</th>
-                    <th className="!text-end">{t("data.missing")}</th>
+                    <SortHeader sort={screening.sort} column="column">{t("data.column")}</SortHeader>
+                    <SortHeader sort={screening.sort} column="type">{t("data.type")}</SortHeader>
+                    <SortHeader sort={screening.sort} column="iv" first="descending" align="end">{t("data.iv")}</SortHeader>
+                    <SortHeader sort={screening.sort} column="trend">{t("indicators.trend")}</SortHeader>
+                    <SortHeader sort={screening.sort} column="missing" first="descending" align="end">{t("data.missing")}</SortHeader>
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => (
+                  {screening.rows.map((r) => (
                     <tr key={r.column}>
                       <td>
                         {r.indicator_id ? null : (
@@ -396,7 +411,6 @@ export default function DatasetPage() {
   const me = useMe();
   const query = useDataset(id);
   const [metric, setMetric] = useState<"applications" | "bad_rate">("applications");
-  const [notice, setNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [tab, setTab] = useState<string>("columns");
 
@@ -420,13 +434,13 @@ export default function DatasetPage() {
   }, [query.data]);
 
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
-  if (!query.data || !me.data) return <PageSkeleton />;
+  if (!query.data || !me.data) return <PageSkeleton variant="detail" />;
   const dataset = query.data;
   const canEdit = me.data.role === "admin" || dataset.owner?.id === me.data.id;
   const onSaved = (d: DatasetDetail) => {
     client.setQueryData(["datasets", d.id], d);
     client.invalidateQueries({ queryKey: ["datasets"], exact: true });
-    setNotice(t("data.saved"));
+    toast.success(t("data.saved"));
   };
 
   return (
@@ -522,7 +536,7 @@ export default function DatasetPage() {
           </TabPanel>
           <TabPanel id="screening" className="pt-4">
             <p className="mb-3 text-body-2-regular text-text-tertiary">{t("data.screeningDesc")}</p>
-            <ScreeningTab dataset={dataset} onImported={(n) => setNotice(t("data.imported", { n }))} />
+            <ScreeningTab dataset={dataset} onImported={(n) => toast.success(t("data.imported", { n }))} />
           </TabPanel>
         </Tabs>
       </section>
@@ -541,7 +555,6 @@ export default function DatasetPage() {
           router.replace("/data");
         }}
       />
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

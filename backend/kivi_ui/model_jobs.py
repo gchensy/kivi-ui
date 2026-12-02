@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from .analytics.binning import BinningError
 from .analytics.training import Candidate, TrainConfig, TrainingError, score_frame, train
 from .data import store
-from .jobs import JobFailed, handler, on_failure
+from .jobs import JobFailed, handler, on_failure, report_progress
 from .models import Dataset, Indicator, Job, ModelVersion, User
 from .routes.indicators import default_spec
 
@@ -50,6 +50,7 @@ def train_model(db: Session, job: Job) -> dict[str, Any]:
         )
     if not candidates:
         raise JobFailed("indicators_missing: none of the chosen indicators exist any more")
+    report_progress(job.id, 0.02)
     try:
         columns = [c.column for c in candidates] + [dataset.target_column or ""]
         if dataset.date_column:
@@ -59,7 +60,11 @@ def train_model(db: Session, job: Job) -> dict[str, Any]:
         keep = y.notna()
         frame, y = frame[keep].reset_index(drop=True), y[keep].astype(int).reset_index(drop=True)
         dates = frame[dataset.date_column] if dataset.date_column else None
-        result = train(frame, y, dates, candidates, TrainConfig(**version.config["train"]))
+        report_progress(job.id, 0.1)
+        config = TrainConfig(**version.config["train"])
+        result = train(
+            frame, y, dates, candidates, config, progress=lambda share: report_progress(job.id, share)
+        )
     except (TrainingError, BinningError, store.DataError) as error:
         raise JobFailed(f"{error.code}: {error}") from error
     version.result = result

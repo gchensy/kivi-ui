@@ -8,14 +8,16 @@ import { useEffect, useMemo, useState } from "react";
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
-import { Input } from "@/components/base/input/input";
+import { NumberField } from "@/components/base/number-field/number-field";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Switch } from "@/components/base/switch/switch";
+import { Tag, TagGroup } from "@/components/base/tag-group/tag-group";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { FormError } from "@/components/kivi/form-error";
 import { Panel } from "@/components/kivi/panel";
 import { SelectField } from "@/components/kivi/select-field";
+import { SortHeader, useSortedRows } from "@/components/kivi/sort";
 import { ErrorState, PageSkeleton, Skeleton } from "@/components/kivi/states";
 import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/provider";
@@ -53,18 +55,22 @@ function Step({ n, title, description, children }: { n: number; title: string; d
   );
 }
 
-function NumberField({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void; step?: number; min?: number; max?: number }) {
+/**
+ * A setting with steppers that keep to its range; clearing the box keeps the last value.
+ * Steps are as fine as the backend accepts, because React Aria snaps typed values to them.
+ */
+function Setting({ label, value, onChange, step = 1, min, max }: { label: string; value: number; onChange: (v: number) => void; step?: number; min?: number; max?: number }) {
   return (
-    <Input
+    <NumberField
       label={label}
-      type="number"
-      inputMode="decimal"
-      value={String(value)}
-      onChange={(text) => {
-        const v = Number(text);
-        if (text !== "" && Number.isFinite(v)) onChange(v);
+      value={value}
+      onChange={(v) => {
+        if (Number.isFinite(v)) onChange(v);
       }}
-      inputDir="ltr"
+      step={step}
+      minValue={min}
+      maxValue={max}
+      formatOptions={{ maximumFractionDigits: 3, useGrouping: false }}
     />
   );
 }
@@ -101,6 +107,13 @@ export default function TrainPage() {
   useEffect(() => {
     setPicked(new Set(items.filter((i) => (i.default_scheme?.iv ?? 0) >= 0.02).map((i) => i.id)));
   }, [items]);
+  const table = useSortedRows(items, {
+    name: (item) => indicatorName(item, i18n.locale),
+    category: (item) => t(`ind.categories.${item.category}`),
+    iv: (item) => item.default_scheme?.iv,
+    scheme: (item) => (item.default_scheme ? t(`ind.methods.${item.default_scheme.method}`) : null),
+  });
+  const pickedItems = items.filter((item) => picked.has(item.id));
   const datasetMonths = dataset?.profile.monthly?.length ?? 0;
   const datasetHasDate = Boolean(dataset?.date_column);
   useEffect(() => {
@@ -117,7 +130,7 @@ export default function TrainPage() {
   });
 
   if (model.error) return <ErrorState error={model.error} onRetry={() => model.refetch()} />;
-  if (!model.data) return <PageSkeleton />;
+  if (!model.data) return <PageSkeleton variant="detail" />;
   const set = <K extends keyof TrainConfig>(key: K, value: TrainConfig[K]) => setConfig((c) => ({ ...c, [key]: value }));
   const months = dataset?.profile.monthly?.length ?? 0;
   const toggle = (key: string, on: boolean) => {
@@ -173,6 +186,23 @@ export default function TrainPage() {
             <Button size="small" variant="ghost" onClick={() => setPicked(new Set())}>{t("mdl.selectNone")}</Button>
             <span className="ms-auto text-body-2-medium text-text-secondary">{t("mdl.selected", { n: picked.size })}</span>
           </div>
+          {pickedItems.length > 0 && (
+            <TagGroup
+              aria-label={t("mdl.selected", { n: picked.size })}
+              size="small"
+              items={pickedItems}
+              onRemove={(keys) => setPicked(new Set([...picked].filter((key) => !keys.has(key))))}
+            >
+              {(item) => {
+                const iv = item.default_scheme?.iv;
+                return (
+                  <Tag id={item.id} textValue={indicatorName(item, i18n.locale)} color={iv === undefined ? "neutral" : LEVEL_CHIP[ivLevel(iv)]}>
+                    {indicatorName(item, i18n.locale)}
+                  </Tag>
+                );
+              }}
+            </TagGroup>
+          )}
           {!indicators.data ? (
             <Skeleton className="h-[240px]" />
           ) : (
@@ -181,14 +211,14 @@ export default function TrainPage() {
                 <thead className="sticky top-0 z-10">
                   <tr>
                     <th className="w-8" />
-                    <th>{t("ind.indicator")}</th>
-                    <th>{t("ind.category")}</th>
-                    <th className="!text-end">IV</th>
-                    <th>{t("ind.scheme")}</th>
+                    <SortHeader sort={table.sort} column="name">{t("ind.indicator")}</SortHeader>
+                    <SortHeader sort={table.sort} column="category">{t("ind.category")}</SortHeader>
+                    <SortHeader sort={table.sort} column="iv" first="descending" align="end">IV</SortHeader>
+                    <SortHeader sort={table.sort} column="scheme">{t("ind.scheme")}</SortHeader>
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((item) => {
+                  {table.rows.map((item) => {
                     const iv = item.default_scheme?.iv ?? null;
                     return (
                       <tr key={item.id}>
@@ -224,18 +254,18 @@ export default function TrainPage() {
       <Step n={3} title={t("mdl.step3")} description={t("mdl.step3Desc")}>
         <div className="flex flex-col gap-5">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <NumberField label={t("mdl.ivMin")} value={config.iv_min} step={0.01} min={0} max={1} onChange={(v) => set("iv_min", v)} />
-            <NumberField label={t("mdl.vifMax")} value={config.vif_max} step={0.5} min={1} max={100} onChange={(v) => set("vif_max", v)} />
-            <NumberField label={t("mdl.pMax")} value={config.p_max} step={0.01} min={0.001} max={1} onChange={(v) => set("p_max", v)} />
-            <NumberField label={t("mdl.maxFeatures")} value={config.max_features} min={1} max={40} onChange={(v) => set("max_features", Math.round(v))} />
+            <Setting label={t("mdl.ivMin")} value={config.iv_min} step={0.001} min={0} max={1} onChange={(v) => set("iv_min", v)} />
+            <Setting label={t("mdl.vifMax")} value={config.vif_max} step={0.1} min={1} max={100} onChange={(v) => set("vif_max", v)} />
+            <Setting label={t("mdl.pMax")} value={config.p_max} step={0.001} min={0.001} max={1} onChange={(v) => set("p_max", v)} />
+            <Setting label={t("mdl.maxFeatures")} value={config.max_features} min={1} max={40} onChange={(v) => set("max_features", Math.round(v))} />
           </div>
           <Switch isSelected={config.require_positive} onChange={(on) => set("require_positive", on)}>
             {t("mdl.requirePositive")}
           </Switch>
           <div className="grid gap-4 sm:grid-cols-3">
-            <NumberField label={t("mdl.baseScore")} value={config.base_score} min={100} max={1000} onChange={(v) => set("base_score", Math.round(v))} />
-            <NumberField label={t("mdl.baseOdds")} value={config.base_odds} min={1} max={1000} onChange={(v) => set("base_odds", v)} />
-            <NumberField label={t("mdl.pdo")} value={config.pdo} min={1} max={200} onChange={(v) => set("pdo", v)} />
+            <Setting label={t("mdl.baseScore")} value={config.base_score} min={100} max={1000} onChange={(v) => set("base_score", Math.round(v))} />
+            <Setting label={t("mdl.baseOdds")} value={config.base_odds} step={0.1} min={0.1} max={1000} onChange={(v) => set("base_odds", v)} />
+            <Setting label={t("mdl.pdo")} value={config.pdo} step={0.1} min={0.1} max={200} onChange={(v) => set("pdo", v)} />
           </div>
           <p className="text-body-2-regular text-text-tertiary">{t("mdl.scalePreview", { base: config.base_score, odds: config.base_odds, pdo: config.pdo })}</p>
           <Textarea label={t("mdl.notes")} value={notes} onChange={setNotes} rows={2} />

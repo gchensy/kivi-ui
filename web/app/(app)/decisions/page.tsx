@@ -5,12 +5,12 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Chip } from "@/components/base/badges/chip";
+import { Drawer, DrawerBody, DrawerHeader } from "@/components/base/drawer/drawer";
 import { Input } from "@/components/base/input/input";
 import { Pagination } from "@/components/base/pagination/pagination";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { DecisionMixBar } from "@/components/kivi/charts/strategies";
-import { Modal } from "@/components/kivi/modal";
 import { DECISION_CHIP, TraceView } from "@/components/kivi/rules";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, Skeleton } from "@/components/kivi/states";
@@ -27,7 +27,7 @@ function firstScore(scores: DecisionRow["scores"]) {
   return entry ? { code: entry[0], ...entry[1] } : null;
 }
 
-function DetailModal({ requestId, onClose }: { requestId: string | null; onClose: () => void }) {
+function DetailDrawer({ requestId, onClose }: { requestId: string | null; onClose: () => void }) {
   const i18n = useI18n();
   const { t } = i18n;
   const detail = useQuery({
@@ -37,58 +37,61 @@ function DetailModal({ requestId, onClose }: { requestId: string | null; onClose
   });
   const d = detail.data;
   return (
-    <Modal isOpen={!!requestId} onClose={onClose} title={t("dec.detail")} description={<code className="font-mono">{requestId}</code>} wide>
-      {detail.error ? (
-        <ErrorState error={detail.error} onRetry={() => detail.refetch()} />
-      ) : !d ? (
-        <Skeleton className="h-[320px]" />
-      ) : (
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl bg-background-secondary-default p-3">
-            <Chip variant="bold" color={DECISION_CHIP[d.decision]}>{t(`stg.decisions.${d.decision}`)}</Chip>
-            {d.reason && (
-              <span className="text-body-2-regular text-text-secondary">
-                {t("dec.reason")} <code className="font-mono text-text-primary">{d.reason}</code>
-              </span>
-            )}
-            <span className="font-mono text-body-2-regular text-text-secondary">{d.strategy_code} v{d.version}</span>
-            {Object.entries(d.scores).map(([code, s]) => (
-              <span key={code} className="text-body-2-regular text-text-secondary">
-                {code} <span className="text-body-2-semibold text-text-primary tabular-nums">{s.score}</span> · PD {i18n.pct(s.probability, 1)}
-              </span>
-            ))}
-            <span className="ms-auto text-caption-1-regular text-text-tertiary">
-              {t(`dec.sources.${d.source}`)} · {i18n.num(d.latency_ms, { maximumFractionDigits: 1 })} ms · {i18n.date(d.created_at, { dateStyle: "medium", timeStyle: "medium" })}
-            </span>
-          </div>
-          <div className="grid gap-4 md:grid-cols-5">
-            <div className="flex min-w-0 flex-col gap-2 md:col-span-2">
-              <h3 className="text-body-semibold text-text-primary">{t("dec.input")}</h3>
-              {Object.keys(d.input).length === 0 ? (
-                <p className="text-body-2-regular text-text-tertiary">{t("common.noData")}</p>
-              ) : (
-                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-xl bg-background-secondary-default p-3">
-                  {Object.entries(d.input).map(([key, value]) => (
-                    <div key={key} className="contents">
-                      <dt className="font-mono text-caption-1-medium text-text-tertiary">{key}</dt>
-                      <dd className="min-w-0 truncate font-mono text-caption-1-medium text-text-primary">{value === null ? "null" : String(value)}</dd>
-                    </div>
-                  ))}
-                </dl>
+    <Drawer isOpen={!!requestId} onOpenChange={(open) => !open && onClose()} size="lg">
+      <DrawerHeader title={t("dec.detail")} description={<code className="font-mono">{requestId}</code>} closeLabel={t("common.close")} />
+      <DrawerBody>
+        {detail.error ? (
+          <ErrorState error={detail.error} onRetry={() => detail.refetch()} />
+        ) : !d ? (
+          <Skeleton className="h-[320px]" />
+        ) : (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-center gap-3 rounded-xl bg-background-secondary-default p-3">
+              <Chip variant="bold" color={DECISION_CHIP[d.decision]}>{t(`stg.decisions.${d.decision}`)}</Chip>
+              {d.reason && (
+                <span className="text-body-2-regular text-text-secondary">
+                  {t("dec.reason")} <code className="font-mono text-text-primary">{d.reason}</code>
+                </span>
               )}
+              <span className="font-mono text-body-2-regular text-text-secondary">{d.strategy_code} v{d.version}</span>
+              {Object.entries(d.scores).map(([code, s]) => (
+                <span key={code} className="text-body-2-regular text-text-secondary">
+                  {code} <span className="text-body-2-semibold text-text-primary tabular-nums">{s.score}</span> · PD {i18n.pct(s.probability, 1)}
+                </span>
+              ))}
+              <span className="ms-auto text-caption-1-regular text-text-tertiary">
+                {t(`dec.sources.${d.source}`)} · {i18n.num(d.latency_ms, { maximumFractionDigits: 1 })} ms · {i18n.date(d.created_at, { dateStyle: "medium", timeStyle: "medium" })}
+              </span>
             </div>
-            <div className="flex min-w-0 flex-col gap-2 md:col-span-3">
-              <h3 className="text-body-semibold text-text-primary">{t("stg.trace")}</h3>
-              {d.trace.length === 0 ? (
-                <p className="text-body-2-regular text-text-tertiary">{t("common.noData")}</p>
-              ) : (
-                <TraceView trace={d.trace} emptyHint={t("dec.noTrace")} />
-              )}
+            <div className="flex flex-col gap-4">
+              <div className="flex min-w-0 flex-col gap-2">
+                <h3 className="text-body-semibold text-text-primary">{t("dec.input")}</h3>
+                {Object.keys(d.input).length === 0 ? (
+                  <p className="text-body-2-regular text-text-tertiary">{t("common.noData")}</p>
+                ) : (
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-xl bg-background-secondary-default p-3">
+                    {Object.entries(d.input).map(([key, value]) => (
+                      <div key={key} className="contents">
+                        <dt className="font-mono text-caption-1-medium text-text-tertiary">{key}</dt>
+                        <dd className="min-w-0 truncate font-mono text-caption-1-medium text-text-primary">{value === null ? "null" : String(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </div>
+              <div className="flex min-w-0 flex-col gap-2">
+                <h3 className="text-body-semibold text-text-primary">{t("stg.trace")}</h3>
+                {d.trace.length === 0 ? (
+                  <p className="text-body-2-regular text-text-tertiary">{t("common.noData")}</p>
+                ) : (
+                  <TraceView trace={d.trace} emptyHint={t("dec.noTrace")} />
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
-    </Modal>
+        )}
+      </DrawerBody>
+    </Drawer>
   );
 }
 
@@ -263,7 +266,7 @@ export default function DecisionsPage() {
           </div>
         )}
       </section>
-      <DetailModal requestId={open} onClose={() => setOpen(null)} />
+      <DetailDrawer requestId={open} onClose={() => setOpen(null)} />
     </>
   );
 }

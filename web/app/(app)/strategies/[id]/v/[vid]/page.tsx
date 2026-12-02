@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  RiAddLine,
   RiArrowGoBackLine,
   RiCheckDoubleLine,
   RiDeleteBinLine,
@@ -18,6 +19,9 @@ import { useEffect, useState } from "react";
 
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
+import { Checkbox } from "@/components/base/checkbox/checkbox";
+import { Input } from "@/components/base/input/input";
+import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/base/tabs/tabs";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { PageHeader } from "@/components/kivi/app-shell";
@@ -29,14 +33,14 @@ import { Modal } from "@/components/kivi/modal";
 import { VersionStatusChip } from "@/components/kivi/model-status";
 import { Notice } from "@/components/kivi/notice";
 import { Panel } from "@/components/kivi/panel";
-import { DECISION_CHIP, RulesEditor, RulesView, TraceView } from "@/components/kivi/rules";
+import { DECISION_CHIP, nextRuleCode, RulesEditor, RulesView, TraceView } from "@/components/kivi/rules";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
-import { api, errorMessage } from "@/lib/api";
+import { api, ApiError, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/provider";
 import { indicatorName } from "@/lib/indicators";
 import { useDatasets, useFieldOptions, useMe, useStrategy, useStrategyVersion } from "@/lib/queries";
-import type { BacktestSummary, Decision, DecisionResult, StrategyDefinition, StrategyVersionDetail } from "@/lib/types";
+import type { BacktestSummary, Decision, DecisionResult, MinedCandidate, MineParams, MineResult, RuleSpec, StrategyDefinition, StrategyVersionDetail } from "@/lib/types";
 import { cx } from "@/utils/cx";
 
 type Action = "submit" | "approve" | "reject" | "online" | "retire";
@@ -329,6 +333,296 @@ function ConsolePanel({ version }: { version: StrategyVersionDetail }) {
   );
 }
 
+function MineTile({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col gap-1 rounded-xl bg-background-primary-default p-3 shadow-card">
+      <span className="text-caption-1-medium text-text-tertiary">{label}</span>
+      <span className="text-title-2-semibold text-text-primary tabular-nums">{value}</span>
+    </div>
+  );
+}
+
+/** JSON with sorted keys: saved definitions come back from JSONB with their keys reordered. */
+const canonical = (value: unknown) =>
+  JSON.stringify(value, (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+
+/** A number box labelled like SelectField, so the settings row reads as one group. */
+function MineNumber({ label, value, onChange, integer, className }: { label: string; value: string; onChange: (v: string) => void; integer?: boolean; className?: string }) {
+  return (
+    <div className={cx("flex flex-col gap-1.5", className)}>
+      <span className="text-body-medium text-text-secondary">{label}</span>
+      <Input aria-label={label} type="number" inputMode={integer ? "numeric" : "decimal"} inputDir="ltr" value={value} onChange={onChange} />
+    </div>
+  );
+}
+
+/** Rule mining: kivi.rules candidates for the saved rules, added to the draft as ordinary rules. */
+function MiningPanel({
+  version,
+  draft,
+  dirty,
+  result,
+  onResult,
+  onAdd,
+}: {
+  version: StrategyVersionDetail;
+  draft: StrategyDefinition;
+  dirty: boolean;
+  result: MineResult | null;
+  onResult: (r: MineResult) => void;
+  onAdd: (rules: RuleSpec[]) => void;
+}) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const datasets = useDatasets();
+  const labelled = (datasets.data ?? []).filter((d) => d.target_column && d.source !== "score");
+  const [datasetId, setDatasetId] = useState(result?.dataset.id ?? version.backtest.dataset?.id ?? "");
+  const [method, setMethod] = useState<"tree" | "ks">(result?.method ?? "tree");
+  const [maxBins, setMaxBins] = useState(String(result?.max_bins ?? 5));
+  const [minHitRate, setMinHitRate] = useState(String(result ? Number((result.min_hit_rate * 100).toFixed(4)) : 1));
+  const [minLift, setMinLift] = useState(String(result?.min_lift ?? 2));
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [decision, setDecision] = useState<Decision>("reject");
+  const [invalid, setInvalid] = useState(false);
+  useEffect(() => {
+    if (!datasetId && labelled.length) setDatasetId(labelled.find((d) => d.date_column)?.id ?? labelled[0].id);
+  }, [datasetId, labelled]);
+  const run = useMutation({
+    mutationFn: (body: MineParams) => api<MineResult>(`/strategy-versions/${version.id}/mine`, { body }),
+    onSuccess: (r) => {
+      setPicked(new Set());
+      onResult(r);
+    },
+  });
+  const submit = () => {
+    const numbers = [maxBins, minHitRate, minLift].map((text) => (text.trim() === "" ? Number.NaN : Number(text)));
+    const [bins, hitRate, lift] = numbers;
+    if (!Number.isInteger(bins) || bins < 2 || bins > 20 || !(hitRate >= 0 && hitRate <= 100) || !(lift >= 0 && lift <= 100)) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    run.mutate({ dataset_id: datasetId, method, max_bins: bins, min_hit_rate: hitRate / 100, min_lift: lift });
+  };
+  /** Mining's own codes first, then the shared error messages. */
+  const explain = (error: ApiError) => {
+    const key = `stg.mineErrors.${error.code}`;
+    const text = t(key, { message: error.message });
+    return text !== key ? text : errorMessage(error, t);
+  };
+  const failure = (() => {
+    if (invalid) return t("stg.mineInvalid");
+    if (!run.error) return null;
+    return run.error instanceof ApiError ? explain(run.error) : errorMessage(run.error, t);
+  })();
+
+  // A candidate is in the draft when a reject or review rule has its condition; a pass rule doesn't count.
+  const inDraft = new Set(draft.rules.filter((r) => r.decision !== "pass").map((r) => canonical(r.when)));
+  const candidates = result?.candidates ?? [];
+  const open = candidates.filter((c) => !inDraft.has(canonical(c.rule.when)));
+  const chosen = open.filter((c) => picked.has(c.key));
+  const toggle = (key: string, on: boolean) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  const add = () => {
+    const rules: RuleSpec[] = [];
+    for (const c of chosen) rules.push({ ...c.rule, decision, code: nextRuleCode([...draft.rules, ...rules]) });
+    setPicked(new Set());
+    onAdd(rules);
+  };
+  const name = (c: MinedCandidate) => (i18n.locale === "en-US" ? c.rule.name_en ?? c.rule.name : c.rule.name);
+  const maxHitRate = Math.max(...candidates.map((c) => c.hit_rate ?? 0), 0.0001);
+  const base = result?.baseline;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <SelectField className="w-[280px]" label={t("stg.dataset")} value={datasetId} onChange={setDatasetId} options={labelled.map((d) => ({ id: d.id, label: d.name }))} />
+        <div className="flex flex-col gap-1.5">
+          <span className="text-body-medium text-text-secondary">{t("stg.mineMethod")}</span>
+          <SegmentedControl aria-label={t("stg.mineMethod")} selectedKeys={new Set([method])} onSelectionChange={(keys) => setMethod(([...keys][0] as "tree" | "ks") ?? "tree")}>
+            <SegmentedControlItem id="tree">{t("stg.mineMethods.tree")}</SegmentedControlItem>
+            <SegmentedControlItem id="ks">{t("stg.mineMethods.ks")}</SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+        <MineNumber className="w-[140px]" label={t("stg.mineMaxBins")} value={maxBins} onChange={setMaxBins} integer />
+        <MineNumber className="w-[140px]" label={t("stg.mineMinHitRate")} value={minHitRate} onChange={setMinHitRate} />
+        <MineNumber className="w-[120px]" label={t("stg.mineMinLift")} value={minLift} onChange={setMinLift} />
+        <Button leadingIcon={RiPlayLine} disabled={!datasetId || run.isPending} onClick={submit}>
+          {run.isPending ? t("stg.mineRunning") : t("stg.mineRun")}
+        </Button>
+      </div>
+      <FormError message={failure} />
+      {dirty && (
+        <p className="flex items-start gap-2 rounded-xl bg-status-yellow-background px-3 py-2 text-body-2-regular text-status-yellow-text">
+          <RiErrorWarningLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+          {t("stg.mineDirty")}
+        </p>
+      )}
+      {!result ? (
+        <p className="rounded-xl bg-background-primary-default py-10 text-center text-body-regular text-text-tertiary">{t("stg.mineEmpty")}</p>
+      ) : (
+        <>
+          <span className="text-body-2-regular text-text-tertiary">
+            {t("stg.mineSummary", { dataset: result.dataset.name, columns: result.columns.length, seconds: result.seconds })}
+          </span>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <MineTile label={t("stg.mineRows")} value={i18n.num(result.rows)} />
+            <MineTile label={t("stg.mineBadRate")} value={i18n.pct(result.bad_rate, 2)} />
+            <MineTile label={t("stg.mineApproval")} value={i18n.pct(base?.approval_rate ?? null)} />
+            <MineTile label={t("stg.mineApprovedBad")} value={i18n.pct(base?.approved_bad_rate ?? null, 2)} />
+          </div>
+          {result.baseline_error && (
+            <p className="flex items-start gap-2 rounded-xl bg-status-yellow-background px-3 py-2 text-body-2-regular text-status-yellow-text">
+              <RiErrorWarningLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+              {t("stg.mineNoBaseline", { reason: explain(new ApiError(422, result.baseline_error, result.baseline_error)) })}
+            </p>
+          )}
+          {result.missing_fields.length > 0 && (
+            <p className="flex items-start gap-2 rounded-xl bg-status-yellow-background px-3 py-2 text-body-2-regular text-status-yellow-text">
+              <RiErrorWarningLine className="mt-0.5 size-4 shrink-0" aria-hidden />
+              {t("stg.missingFields", { fields: result.missing_fields.join(", ") })}
+            </p>
+          )}
+          {(["one_class", "infinite"] as const).map((reason) => {
+            const fields = result.skipped.filter((s) => s.reason === reason).map((s) => s.field);
+            return fields.length > 0 ? (
+              <p key={reason} className="text-body-2-regular text-text-tertiary">
+                {t(`stg.mineSkipped.${reason}`, { columns: fields.join(", ") })}
+              </p>
+            ) : null;
+          })}
+          <Panel
+            title={t("stg.mineCandidates", { n: result.total })}
+            description={t("stg.mineCandidatesDesc")}
+            actions={result.total > candidates.length ? <span className="text-caption-1-regular text-text-tertiary">{t("stg.mineTruncated", { n: candidates.length, total: result.total })}</span> : undefined}
+            className="!p-0 !bg-transparent"
+          >
+            {candidates.length === 0 ? (
+              <p className="rounded-xl bg-background-primary-default py-10 text-center text-body-regular text-text-tertiary">{t("stg.mineNone")}</p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl bg-background-primary-default">
+                <table className="bui-table bui-table-sm">
+                  <thead>
+                    <tr>
+                      <th className="w-8">
+                        <Checkbox
+                          size="sm"
+                          aria-label={t("stg.mineSelectAll")}
+                          isDisabled={open.length === 0}
+                          isSelected={open.length > 0 && chosen.length === open.length}
+                          isIndeterminate={chosen.length > 0 && chosen.length < open.length}
+                          onChange={(on) => setPicked(on ? new Set(open.map((c) => c.key)) : new Set())}
+                        />
+                      </th>
+                      <th>{t("stg.mineRule")}</th>
+                      <th className="!text-end">{t("stg.hits")}</th>
+                      <th>{t("stg.hitRate")}</th>
+                      <th className="!text-end">{t("stg.badRate")}</th>
+                      <th className="!text-end">{t("stg.mineLift")}</th>
+                      <th className="!text-end">{t("stg.mineNewHits")}</th>
+                      <th className="!text-end">{t("stg.mineApprovalAfter")}</th>
+                      <th>{t("stg.mineOverlaps")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {candidates.map((c) => {
+                      const added = inDraft.has(canonical(c.rule.when));
+                      const condition = c.rule.when.items[0] as { field: string; value: unknown };
+                      const delta = c.approval_rate_after !== null && base?.approval_rate != null ? c.approval_rate_after - base.approval_rate : null;
+                      return (
+                        <tr key={c.key} className={added ? "opacity-60" : undefined}>
+                          <td>
+                            <Checkbox size="sm" aria-label={c.key} isDisabled={added} isSelected={!added && picked.has(c.key)} onChange={(on) => toggle(c.key, on)} />
+                          </td>
+                          <td className="min-w-[200px]">
+                            <span className="flex flex-col">
+                              <span className="flex items-center gap-2">
+                                <span className="text-body-2-medium text-text-primary">{name(c)}</span>
+                                {added && <Chip variant="subtle" color="neutral">{t("stg.mineInDraft")}</Chip>}
+                              </span>
+                              <code className="whitespace-nowrap font-mono text-caption-2-regular text-text-tertiary" dir="ltr">
+                                {condition.field} {c.op === "gt" ? ">" : "≤"} {String(condition.value)}
+                              </code>
+                            </span>
+                          </td>
+                          <td className="text-end">{i18n.num(c.hits)}</td>
+                          <td>
+                            <span className="flex items-center gap-2">
+                              <span className="h-1.5 w-16 rounded-full bg-background-tertiary-default" aria-hidden>
+                                <span className="block h-1.5 rounded-full" style={{ width: `${((c.hit_rate ?? 0) / maxHitRate) * 100}%`, background: "var(--viz-1)" }} />
+                              </span>
+                              <span className="tabular-nums">{i18n.pct(c.hit_rate)}</span>
+                            </span>
+                          </td>
+                          <td className="text-end">{i18n.pct(c.bad_rate, 1)}</td>
+                          <td className="text-end tabular-nums">{c.lift === null ? "—" : `${i18n.num(c.lift, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×`}</td>
+                          <td className="text-end">
+                            {c.new_hits === null ? (
+                              "—"
+                            ) : (
+                              <span className="flex flex-col items-end">
+                                <span className="tabular-nums">{i18n.num(c.new_hits)}</span>
+                                {c.new_hits > 0 && <span className="whitespace-nowrap text-caption-2-regular text-text-tertiary">{t("stg.mineNewBad", { rate: i18n.pct(c.new_bad_rate, 1) })}</span>}
+                              </span>
+                            )}
+                          </td>
+                          <td className="text-end">
+                            {c.approval_rate_after === null ? (
+                              "—"
+                            ) : (
+                              <span className="flex flex-col items-end">
+                                <span className="tabular-nums">{i18n.pct(c.approval_rate_after)}</span>
+                                {delta !== null && delta !== 0 && (
+                                  <span className="whitespace-nowrap text-caption-2-regular text-text-tertiary tabular-nums">
+                                    {i18n.num(delta * 100, { maximumFractionDigits: 1, signDisplay: "always" })} pp
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <span className="flex gap-1">
+                              {c.overlaps.map((o) => (
+                                <Chip key={o.code} variant="subtle" color="neutral" className="whitespace-nowrap" title={draft.rules.find((r) => r.code === o.code)?.name}>
+                                  {o.code} · {i18n.num(o.hits)}
+                                </Chip>
+                              ))}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+          {open.length > 0 && (
+            <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-3 rounded-xl bg-background-secondary-default/90 py-2 backdrop-blur">
+              <span className="text-body-2-medium text-text-secondary">{t("stg.mineSelected", { n: chosen.length })}</span>
+              <SelectField
+                className="w-[180px]"
+                size="sm"
+                value={decision}
+                onChange={(d) => setDecision(d as Decision)}
+                options={(["reject", "review"] as const).map((d) => ({ id: d, label: `${t("stg.mineAddAs")} · ${t(`stg.decisions.${d}`)}` }))}
+              />
+              <Button leadingIcon={RiAddLine} disabled={chosen.length === 0} onClick={add}>
+                {t("stg.mineAdd")}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function StrategyVersionPage() {
   const i18n = useI18n();
   const { t } = i18n;
@@ -344,6 +638,7 @@ export default function StrategyVersionPage() {
   const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState("rules");
+  const [mined, setMined] = useState<MineResult | null>(null);
   useEffect(() => {
     if (version) setDraft(version.definition);
   }, [version]);
@@ -403,6 +698,7 @@ export default function StrategyVersionPage() {
         <Tabs selectedKey={tab} onSelectionChange={(k) => setTab(String(k))}>
           <TabList aria-label={version.strategy.code}>
             <Tab id="rules">{t("stg.rulesTitle")} · {version.definition.rules.length}</Tab>
+            {editable && <Tab id="mine">{t("stg.mine")}</Tab>}
             <Tab id="backtest">{t("stg.backtest")}</Tab>
             <Tab id="console">{t("stg.console")}</Tab>
             <Tab id="reviews">{t("stg.reviews")}</Tab>
@@ -423,6 +719,23 @@ export default function StrategyVersionPage() {
               <RulesView definition={version.definition} />
             )}
           </TabPanel>
+          {editable && (
+            <TabPanel id="mine" className="pt-4">
+              <p className="mb-3 text-body-2-regular text-text-tertiary">{t("stg.mineDesc")}</p>
+              <MiningPanel
+                version={version}
+                draft={draft}
+                dirty={dirty}
+                result={mined}
+                onResult={setMined}
+                onAdd={(rules) => {
+                  setDraft({ ...draft, rules: [...draft.rules, ...rules] });
+                  setTab("rules");
+                  setNotice(t("stg.mineAdded", { n: rules.length }));
+                }}
+              />
+            </TabPanel>
+          )}
           <TabPanel id="backtest" className="pt-4">
             <p className="mb-3 text-body-2-regular text-text-tertiary">{t("stg.backtestDesc")}</p>
             <BacktestPanel version={version} onRan={update} />

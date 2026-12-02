@@ -1,5 +1,6 @@
 """Scorecard development (split, select, fit, scale, evaluate), its metrics and the job queue."""
 
+from dataclasses import replace
 from datetime import date
 
 import numpy as np
@@ -211,6 +212,26 @@ def test_a_tiny_sample_has_too_few_events(sample, candidates):
         train(tiny, tiny.target, tiny.applied_on, candidates, TrainConfig())
     assert error.value.code == "too_few_events"
     assert error.value.detail["bad"] < 20 and error.value.detail["rows"] < 300
+
+
+def test_training_with_an_ordinal_scheme(sample, candidates):
+    order = ["school", "college", "bachelor", "master"]
+    education = next(c for c in candidates if c.code == "education")
+    spec = education.spec | {"method": "ordinal", "order": order, "bins": 4}
+    chosen = [c for c in candidates if c.code == "debt_ratio"] + [replace(education, spec=spec)]
+    result = train(sample, sample.target, sample.applied_on, chosen, TrainConfig(p_max=1.0))
+    feature = next(f for f in result["features"] if f["code"] == "education")
+    rule = binning.Rule.from_dict(feature["rule"])
+    assert feature["spec"]["method"] == "ordinal" and feature["trend"] == "decreasing"
+    assert rule.groups and [b["code"] for b in feature["bins"]] == rule.groups
+    assert [rule.levels[level] for level in order] == sorted(
+        (rule.levels[level] for level in order), key=rule.groups.index
+    )
+
+    # Scoring treats a level outside the order like any unseen category.
+    rows = sample.head(3).assign(education=["phd", None, "master"])
+    scored = score_frame(result, rows)
+    assert scored.probability.between(0, 1).all() and len(scored) == 3
 
 
 def test_failed_binning_is_screened_out(sample, candidates):

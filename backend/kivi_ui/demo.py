@@ -494,6 +494,7 @@ def seed_monitors(db: Session, admin: User | None, analyst: User | None) -> list
         ("RETAIL_APP 分数稳定性", "score_psi", {"freq": "daily", "hour": 6, "minute": 0}),
         ("RETAIL_APP 区分能力", "model_ks", {"freq": "daily", "hour": 6, "minute": 10}),
         ("RETAIL_APP 入模变量稳定性", "indicator_psi", {"freq": "daily", "hour": 6, "minute": 20}),
+        ("RETAIL_APP 入模变量区分度", "indicator_iv", {"freq": "daily", "hour": 6, "minute": 30}),
         ("RETAIL_APPLY 通过率", "approval_rate", {"freq": "hourly", "minute": 5}),
         ("RETAIL_APPLY 规则命中率", "rule_hit_rate", {"freq": "daily", "hour": 7, "minute": 0}),
     ]

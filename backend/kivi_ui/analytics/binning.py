@@ -4,7 +4,10 @@
 :class:`Rule`; ``Rule.assign`` maps any sample to stable group codes, so the
 same rule bins the reference data, later months and other datasets. Groups are
 coded ``b<i>`` for intervals, ``s<i>`` for special values, ``c:<level>`` for
-categories, ``other`` for merged rare levels and ``missing``.
+categories, ``other`` for merged rare levels and ``missing``. An ordinal rule
+codes each group of adjacent levels ``c:<label>`` with kivi's group label and
+keeps the groups in level order; the levels left out of its order keep a group
+each, reported as special values.
 """
 
 import math
@@ -14,12 +17,12 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
-from kivi.binning import bin_edges, chimerge_edges, cut, monotonic_edges, tree_edges
+from kivi.binning import bin_edges, chimerge_edges, cut, monotonic_edges, ordinal_groups, tree_edges
 from kivi.stability import psi_table
 from kivi.woe import woe_table
 from pydantic import BaseModel, Field, model_validator
 
-Method = Literal["quantile", "uniform", "chimerge", "tree", "monotonic", "manual", "category"]
+Method = Literal["quantile", "uniform", "chimerge", "tree", "monotonic", "manual", "category", "ordinal"]
 NUMERIC_METHODS = ("quantile", "uniform", "chimerge", "tree", "monotonic", "manual")
 SUPERVISED = ("chimerge", "tree", "monotonic")
 MAX_CATEGORIES = 60
@@ -41,6 +44,10 @@ class BinSpec(BaseModel):
     min_bin_share: float = Field(0.05, ge=0, le=0.5, description="Tree leaf share; rare category share")
     direction: Literal["auto", "increasing", "decreasing"] = "auto"
     alpha: float | None = Field(0.05, gt=0, lt=1)
+    order: list[str] = Field(
+        default_factory=list,
+        description="Ordinal: levels from first to last; observed levels left out keep a bin each",
+    )
 
     @model_validator(mode="after")
     def _manual_cuts(self) -> "BinSpec":
@@ -49,6 +56,15 @@ class BinSpec(BaseModel):
             raise ValueError("manual binning needs at least one cut point")
         self.cuts = finite
         self.special = sorted({float(v) for v in self.special if math.isfinite(v)})
+        if self.method == "ordinal":
+            if len(self.order) < 2:
+                raise ValueError("ordinal binning needs at least two levels in order")
+            if len(self.order) > MAX_CATEGORIES:
+                raise ValueError(f"the order lists more than {MAX_CATEGORIES} levels")
+            if len(set(self.order)) < len(self.order):
+                raise ValueError("the order lists a level more than once")
+        else:
+            self.order = []
         return self
 
 
@@ -58,9 +74,11 @@ class Rule:
     cuts: list[float] = field(default_factory=list)
     special: list[float] = field(default_factory=list)
     levels: dict[str, str] = field(default_factory=dict)  # category level -> group code
+    groups: list[str] = field(default_factory=list)  # ordinal: group codes in level order
 
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "cuts": self.cuts, "special": self.special, "levels": self.levels}
+        data = {"kind": self.kind, "cuts": self.cuts, "special": self.special, "levels": self.levels}
+        return data | {"groups": self.groups} if self.groups else data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Rule":
@@ -69,6 +87,7 @@ class Rule:
             list(data.get("cuts", [])),
             list(data.get("special", [])),
             dict(data.get("levels", {})),
+            list(data.get("groups", [])),
         )
 
     def assign(self, values: pd.Series) -> pd.Series:
@@ -99,7 +118,9 @@ class Rule:
         if code == "other":
             return {"kind": "other"}
         if code.startswith("c:"):
-            return {"kind": "category", "value": code[2:]}
+            # The levels an ordinal rule leaves out of its order keep a group each, like special values.
+            kind = "special" if self.groups and code not in self.groups else "category"
+            return {"kind": kind, "value": code[2:]}
         if code.startswith("s"):
             return {"kind": "special", "value": self.special[int(code[1:])]}
         i = int(code[1:])
@@ -107,6 +128,14 @@ class Rule:
         return {"kind": "interval", "lower": edges[i], "upper": edges[i + 1]}
 
     def order(self, codes: list[str]) -> list[str]:
+        if self.groups:
+            position = {code: i for i, code in enumerate(self.groups)}
+            tail = {"other": 2, "missing": 3}
+
+            def ordinal_key(c: str):
+                return (0, position[c], "") if c in position else (tail.get(c, 1), 0, c)
+
+            return sorted(codes, key=ordinal_key)
         rank = {"s": 0, "b": 1, "c": 1, "o": 2, "m": 3}
 
         def key(c: str):
@@ -149,6 +178,10 @@ def _finite(value: float | None, digits: int = 6) -> float | None:
 def fit(values: pd.Series, target: pd.Series, spec: BinSpec, kind: str) -> tuple[Rule, list[str]]:
     """Fit a rule on labelled reference values; returns the rule and kivi's warnings."""
     notes: list[str] = []
+    if spec.method == "ordinal":
+        if kind != "category":
+            raise BinningError("method_mismatch", "Use a numeric method for a numeric indicator")
+        return _fit_ordinal(values, target, spec)
     if kind == "category" or spec.method == "category":
         text = values.astype("string").dropna()
         if text.empty:
@@ -196,6 +229,52 @@ def fit(values: pd.Series, target: pd.Series, spec: BinSpec, kind: str) -> tuple
     return Rule("numeric", cuts=cuts, special=list(spec.special)), notes
 
 
+def _fit_ordinal(values: pd.Series, target: pd.Series, spec: BinSpec) -> tuple[Rule, list[str]]:
+    """Join adjacent levels of `spec.order` with kivi's ``ordinal_groups``; other levels keep a group each."""
+    text = values.astype("string")
+    counts = text.dropna().value_counts()
+    if counts.empty:
+        raise BinningError("no_observations", "The column has no observed values")
+    if len(counts) > MAX_CATEGORIES:
+        raise BinningError(
+            "too_many_categories",
+            "Too many distinct values for category binning",
+            count=int(len(counts)),
+            limit=MAX_CATEGORIES,
+        )
+    order = list(spec.order)
+    if sum(level in counts.index for level in order) < 2:
+        raise BinningError("ordinal_levels", "At least two levels of the order must occur in the data")
+    listed = set(order)
+    left_out = sorted((str(level) for level in counts.index if level not in listed), key=lambda v: -counts[v])
+    # Left-out levels are categories too, or pandas would turn them into missing values.
+    ordered = pd.Series(pd.Categorical(text, categories=order + left_out, ordered=True), index=values.index)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            mapping = ordinal_groups(
+                ordered,
+                target,
+                max_groups=spec.bins,
+                min_group_share=spec.min_bin_share,
+                trend=spec.direction,
+                special=left_out or None,
+            )
+        except ValueError as error:
+            raise BinningError("binning_failed", str(error)) from error
+    levels = {str(level): f"c:{group}" for level, group in mapping.items()}
+    groups = list(dict.fromkeys(levels[level] for level in order))
+    return Rule("category", levels=levels, groups=groups), [str(w.message) for w in caught]
+
+
+def observed_levels(values: pd.Series) -> list[dict[str, Any]]:
+    """The distinct values of a category column with their counts, for ordering by hand."""
+    counts = values.astype("string").dropna().value_counts()
+    if len(counts) > MAX_CATEGORIES:
+        return []
+    return [{"value": str(level), "count": int(n)} for level, n in counts.items()]
+
+
 def report(rule: Rule, values: pd.Series, target: pd.Series) -> dict[str, Any]:
     """Bin table with kivi's WOE and IV for labelled observations."""
     groups = rule.assign(values)
@@ -218,8 +297,12 @@ def report(rule: Rule, values: pd.Series, target: pd.Series) -> dict[str, Any]:
                 "iv": _finite(row.iv),
             }
         )
-    ordinary = [r["woe"] for r in rows if r["kind"] == "interval"]
-    trend = _trend(np.array(ordinary)) if rule.kind == "numeric" else "unordered"
+    if rule.kind == "numeric":
+        trend = _trend(np.array([r["woe"] for r in rows if r["kind"] == "interval"]))
+    elif rule.groups:
+        trend = _trend(np.array([r["woe"] for r in rows if r["code"] in rule.groups]))
+    else:
+        trend = "unordered"
     iv = float(sum(r["iv"] or 0 for r in rows))
     return {
         "bins": rows,

@@ -97,6 +97,7 @@
 - 一键「从数据集导入字段为指标」。
 - **指标分析**（核心页面）：
   - 选择数据集 + 分箱方法（kivi `Binner.methods()`：quantile、uniform、tree、chi2、ks、mdlp、pava、optimal、iv_search、category、category_risk …）+ 箱数 + 单调约束 + 特殊值。
+  - 类别型指标另有「有序类别」（`kivi.binning.ordinal_groups`，kivi 1.12）：用户给出等级顺序，只合并相邻等级，在最多箱数、最小箱占比与 WOE 方向约束下取 IV 最大的分组；移出顺序的取值各自成箱。
   - 输出分箱表（区间、样本数、坏样本、坏率、WOE、IV、分数、趋势）——`kivi.binning.bin_report`。
   - 图：WOE 柱 + 坏率折线；IV / KS / AUC / 缺失率卡片。
   - 支持手工调整切点（`method="manual"`）后重算，分析结果保存为一条「分箱方案」，规则以 `BinRule.to_dict()` 存 JSONB，可被模型直接引用。
@@ -158,6 +159,7 @@
   | `model_ks` 区分度 | 在线模型（需目标列） | 最新有标签月份的 KS 相对基准期 KS 的下降比例 | 10% / 20% |
   | `approval_rate` 通过率变化 | 策略 | 最近 N 天（默认 7）通过率减去此前 M 天（默认 30）的基线 | ±5pp / ±10pp |
   | `rule_hit_rate` 规则命中率变化 | 策略在线版本的启用规则 | 每条规则窗口命中率减基线，取变化最大者 | ±5pp / ±10pp |
+  | `indicator_iv` 变量 IV 衰减 | 同 `indicator_psi`（需目标列） | 每月取最近 N 个（默认 3）有标签月份合并计算 IV（`kivi.monitoring.information_table`，kivi 1.12），相对基准期 IV 的下降比例；基准期 IV 低于下限（默认 0.1）的变量不检查，取降幅最大者 | 30% / 50% |
   - 数据集检查按日期列分月，基准期默认取模型训练月份（数据集即训练集时），否则取前一半月份，也可指定起止月份；头条值取最新月份。决策检查少于最少决策数（默认 30）时本次运行记为失败（`too_few_requests`），不改变预警。
   - 计划：每小时 / 每天 / 每周的本地时间（`KIVI_TIMEZONE`，默认 America/Los_Angeles，与部署机器的本地时区一致），或仅手动。worker 每 30 秒检查一次到期监控（`FOR UPDATE SKIP LOCKED` 领取并先推进 `next_run_at`，多进程不会重复运行）；「立即运行」同步执行并返回结果。
   - 每次运行写入 `monitor_runs`（头条值、级别、逐月或逐日序列、失败原因码）。
@@ -399,3 +401,4 @@ kivi-ui/
 12. P5 不引入 cron 表达式与新依赖：计划只支持每小时 / 每天 / 每周 / 手动，时间按 `KIVI_TIMEZONE` 解释，用 `zoneinfo` 换算并在夏令时切换时保持本地时间；调度由现有 worker 的定时回调完成，「立即运行」同步执行。区分度监控在库里存 KS 的相对下降（正数表示变差），界面显示为相对基准期的变化（下降 10% 显示为 −10%）。P1 的模拟分析快照与 `build-analytics` 命令已删除，风控总览与稳定性页改用真实数据。
 13. 收尾修复：`seed-demo` 不再依赖仓库里的示例密码（未设置 `KIVI_DEMO_PASSWORD` 时生成随机密码并只打印一次），且在 `KIVI_ENV=production` 下拒绝运行；worker 每小时把演示决策（`source = 'demo'`）按整天顺延到今天，真实决策不受影响（部分索引 `ix_decision_logs_demo`）；规则无法执行的错误（名单不存在、模型未上线等）在回测、试算与实时接口统一返回 422。
 14. 升级到 kivi 1.12：`kivi.evaluate`（0.6 删除）改为 `kivi.stability`，`bin_edges` 的 `method` 按关键字传（0.6 起），演示数据用 `kivi.datasets.load_bank()` 代替已删除的 `Dataset.bank_data()`（1.0 删除）。在 bank 样本上核对过：五种数值分箱方法与类别分箱的切点、IV、趋势、PSI 与 kivi 0.4 完全一致，`load_bank()` 返回的数据也与原来相同，所以已保存的分箱方案与模型版本不需要迁移。
+15. kivi 1.12 新功能：变量 IV 衰减监控（`indicator_iv`）与有序类别分箱（`method="ordinal"`）。演示数据里单月约 100 个坏样本，基准期内单月 IV 的相对波动就超过 ±50%，所以 IV 按最近 3 个有标签月份合并计算，窗口可跨基准期边界（刚过基准期时反应偏慢而不是误报），样本开头凑不满一个窗口的月份留空；阈值放宽到 30% / 50%，并跳过基准期 IV 低于 0.1 的弱变量。有序类别的分组标签沿用 kivi 的 `"a, b"`，规则仍以 `c:<组名>` 编码，另存有序组列表 `groups`，旧规则不含此键照常加载。顺带修复：编辑已指定指标的监控而不重传参数时，保存的指标 id 是字符串，曾被误判为「指标不存在」。

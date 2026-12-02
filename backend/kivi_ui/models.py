@@ -446,7 +446,7 @@ class Monitor(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(128))
-    # indicator_psi | score_psi | model_ks | approval_rate | rule_hit_rate
+    # indicator_psi | indicator_iv | score_psi | model_ks | approval_rate | rule_hit_rate
     kind: Mapped[str] = mapped_column(String(32))
     model_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("risk_models.id", ondelete="CASCADE"), index=True

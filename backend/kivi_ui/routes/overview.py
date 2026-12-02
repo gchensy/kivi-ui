@@ -23,7 +23,7 @@ from .monitors import alert_page, latest_runs, outs
 
 router = APIRouter(tags=["overview"])
 DECISIONS = ("pass", "review", "reject")
-MODEL_KINDS = ("score_psi", "model_ks", "indicator_psi")
+MODEL_KINDS = ("score_psi", "model_ks", "indicator_psi", "indicator_iv")
 
 
 def _rate(part: int, total: int) -> float | None:
@@ -262,12 +262,17 @@ def stability(_: CurrentUser, db: Db, model_id: uuid.UUID | None = None) -> dict
         run = run_of.get(kind)
         return {s["period"]: s for s in (run.detail.get("series", []) if run else [])}
 
-    score, ks, indicators = series("score_psi"), series("model_ks"), series("indicator_psi")
-    months = sorted(set(score) | set(ks) | set(indicators))
+    score, ks, indicators, iv = (
+        series("score_psi"),
+        series("model_ks"),
+        series("indicator_psi"),
+        series("indicator_iv"),
+    )
+    months = sorted(set(score) | set(ks) | set(indicators) | set(iv))
     monthly = []
     for month in months:
         s, k, i = score.get(month, {}), ks.get(month, {}), indicators.get(month, {})
-        base = s or k or i
+        base = s or k or i or iv.get(month, {})
         monthly.append(
             {
                 "month": month,
@@ -279,19 +284,24 @@ def stability(_: CurrentUser, db: Db, model_id: uuid.UUID | None = None) -> dict
                 "in_reference": bool(base.get("in_reference")),
             }
         )
-    feature_psi = []
-    ind_run = run_of.get("indicator_psi")
-    if ind_run is not None:
-        own = list(ind_run.detail.get("series", []))
-        position = {s["period"]: n for n, s in enumerate(own)}
-        for row in ind_run.detail.get("indicators", []):
-            feature_psi.append(
-                {
-                    "name": row["code"],
-                    "label": {"zh": row["name"], "en": row.get("name_en") or row["name"]},
-                    "values": [row["values"][position[m]] if m in position else None for m in months],
-                }
-            )
+
+    def features(kind: str) -> list[dict[str, Any]]:
+        """Each indicator's monthly values from the latest run of `kind`, on the shared months."""
+        run = run_of.get(kind)
+        if run is None:
+            return []
+        position = {s["period"]: n for n, s in enumerate(run.detail.get("series", []))}
+        return [
+            {
+                "name": row["code"],
+                "label": {"zh": row["name"], "en": row.get("name_en") or row["name"]},
+                "values": [row["values"][position[m]] if m in position else None for m in months],
+            }
+            | ({"reference": row["reference"]} if "reference" in row else {})
+            for row in run.detail.get("indicators", [])
+        ]
+
+    feature_psi, feature_iv = features("indicator_psi"), features("indicator_iv")
     ids = [m.id for m in by_kind.values()]
     alerts = (
         db.scalars(
@@ -305,7 +315,12 @@ def stability(_: CurrentUser, db: Db, model_id: uuid.UUID | None = None) -> dict
         else []
     )
     score_monitor = by_kind.get("score_psi") or by_kind.get("indicator_psi")
-    reference_run = run_of.get("score_psi") or run_of.get("model_ks") or run_of.get("indicator_psi")
+    reference_run = (
+        run_of.get("score_psi")
+        or run_of.get("model_ks")
+        or run_of.get("indicator_psi")
+        or run_of.get("indicator_iv")
+    )
     return {
         "models": options,
         "model": {
@@ -324,6 +339,11 @@ def stability(_: CurrentUser, db: Db, model_id: uuid.UUID | None = None) -> dict
         "months": months,
         "monthly": monthly,
         "feature_psi": feature_psi,
+        "feature_iv": feature_iv,
+        "iv_thresholds": by_kind["indicator_iv"].thresholds
+        if "indicator_iv" in by_kind
+        else DEFAULT_THRESHOLDS["indicator_iv"],
+        "iv_window": iv_run.detail.get("window_months") if (iv_run := run_of.get("indicator_iv")) else None,
         "monitors": {
             kind: {
                 "id": str(m.id),

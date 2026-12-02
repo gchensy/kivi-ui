@@ -378,6 +378,9 @@ def test_screening_ranks_features(make_user, login):
     assert all(iv is not None for iv in ivs) and ivs == sorted(ivs, reverse=True)
     assert {r["dtype"] for r in rows if r["column"] in ("city", "outcome", "responded")} == {"category"}
     assert all(r["trend"] == "unordered" for r in rows if r["dtype"] == "category")
+    # Ordered levels need an order per column, so screening every column with one is refused.
+    ordinal = ana.post(url, json={"method": "ordinal", "order": ["east", "south", "north"]})
+    assert ordinal.status_code == 422 and ordinal.json()["code"] == "ordinal_screening"
     assert all(r["indicator_id"] is None for r in rows)
     income = next(r for r in rows if r["column"] == "income")
     assert income["bins"] == 6 and income["missing_rate"] == pytest.approx(loan_frame().income.isna().mean())

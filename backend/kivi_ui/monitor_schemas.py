@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .data_schemas import Person
 from .monitoring.schedule import Schedule
 
-Kind = Literal["indicator_psi", "score_psi", "model_ks", "approval_rate", "rule_hit_rate"]
+Kind = Literal["indicator_psi", "indicator_iv", "score_psi", "model_ks", "approval_rate", "rule_hit_rate"]
 Level = Literal["normal", "warn", "alert", "error"]
 AlertStatus = Literal["open", "acknowledged", "resolved"]
 MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -57,6 +57,9 @@ class Params(BaseModel):
     window_days: int = Field(7, ge=1, le=90)
     baseline_days: int = Field(30, ge=1, le=365)
     min_requests: int = Field(30, ge=1, le=1_000_000)
+    # indicator_iv: months pooled into each window, and the reference IV an indicator needs.
+    window_months: int | None = Field(None, ge=1, le=12)
+    min_iv: float | None = Field(None, ge=0, le=1)
 
 
 class MonitorIn(BaseModel):

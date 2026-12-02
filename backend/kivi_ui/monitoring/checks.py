@@ -1,9 +1,10 @@
 """The checks a monitor can run. Each returns a headline value and the detail behind it.
 
-Dataset checks (``indicator_psi``, ``score_psi``, ``model_ks``) split a dated sample by month
-and compare every month with a reference period: by default the model's training months when
-the sample is its training dataset, otherwise the first half of the months. The headline is the
-latest month. Strategy checks (``approval_rate``, ``rule_hit_rate``) compare the last days of
+Dataset checks (``indicator_psi``, ``indicator_iv``, ``score_psi``, ``model_ks``) split a dated
+sample by month and compare every month with a reference period: by default the model's training
+months when the sample is its training dataset, otherwise the first half of the months. The
+headline is the latest month, or for ``indicator_iv`` the last few labelled months together.
+Strategy checks (``approval_rate``, ``rule_hit_rate``) compare the last days of
 decision logs with the days before them.
 """
 
@@ -12,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pandas as pd
+from kivi.monitoring import information_table
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -22,9 +24,10 @@ from ..models import Dataset, DecisionLog, Indicator, ModelVersion, Monitor, Str
 from ..rules.dsl import Definition
 from .schedule import zone
 
-KINDS = ("indicator_psi", "score_psi", "model_ks", "approval_rate", "rule_hit_rate")
+KINDS = ("indicator_psi", "indicator_iv", "score_psi", "model_ks", "approval_rate", "rule_hit_rate")
 TARGET = {
     "indicator_psi": "model_or_indicators",
+    "indicator_iv": "model_or_indicators",
     "score_psi": "model",
     "model_ks": "model",
     "approval_rate": "strategy",
@@ -32,6 +35,10 @@ TARGET = {
 }
 DEFAULT_THRESHOLDS = {
     "indicator_psi": {"warn": 0.10, "alert": 0.25},
+    # Relative IV drop of the last labelled months against same-size windows of the reference
+    # period. On the demo's ~300 bads per 3-month window, weak variables (IV 0.1-0.15) already move
+    # by about a third between reference windows, hence the wide band.
+    "indicator_iv": {"warn": 0.40, "alert": 0.60},
     "score_psi": {"warn": 0.10, "alert": 0.25},
     "model_ks": {"warn": 0.10, "alert": 0.20},  # relative KS drop against the reference period
     "approval_rate": {"warn": 0.05, "alert": 0.10},  # absolute change, either direction
@@ -233,10 +240,12 @@ def model_ks(db: Session, monitor: Monitor) -> Outcome:
     )
 
 
-def indicator_psi(db: Session, monitor: Monitor) -> Outcome:
-    dataset = monitor.dataset
-    if dataset is None:
-        raise CheckError("dataset_required", "Choose a dataset for this monitor")
+def _indicator_targets(db: Session, monitor: Monitor, dataset: Dataset):
+    """What an indicator check covers: the online version's inputs, or the chosen indicators.
+
+    Returns ``(item, column, rule)`` for each indicator found in `dataset`, the skipped ones with
+    their reason, and the training months, the default reference on the training sample.
+    """
     targets, skipped, default = [], [], None
     ids = monitor.params.get("indicator_ids") or []
     if monitor.model_id and not ids:
@@ -272,6 +281,14 @@ def indicator_psi(db: Session, monitor: Monitor) -> Outcome:
         raise CheckError(
             "no_indicators", "None of the indicators can be checked on this dataset", skipped=skipped
         )
+    return targets, skipped, default
+
+
+def indicator_psi(db: Session, monitor: Monitor) -> Outcome:
+    dataset = monitor.dataset
+    if dataset is None:
+        raise CheckError("dataset_required", "Choose a dataset for this monitor")
+    targets, skipped, default = _indicator_targets(db, monitor, dataset)
     frame, months, _ = _dated(db, dataset, [column for _, column, _ in targets])
     reference = _reference(months, monitor.params, default)
     in_ref = frame["_month"].isin(reference)
@@ -299,6 +316,147 @@ def indicator_psi(db: Session, monitor: Monitor) -> Outcome:
             "period": months[-1],
             "indicators": rows,
             "worst": {k: worst[k] for k in ("code", "name", "name_en")} | {"value": worst["latest"]},
+            "skipped": skipped,
+            "series": series,
+        },
+    )
+
+
+def _iv(groups: pd.DataFrame, y: pd.Series, mask: pd.Series) -> pd.Series:
+    """The information value of each column of `groups` on the known outcomes of the `mask` rows."""
+    rows = groups[mask]
+    return information_table(rows, y[mask], pd.Series("all", index=rows.index)).iloc[0]
+
+
+def indicator_iv(db: Session, monitor: Monitor) -> Outcome:
+    """How much of the reference IV each indicator keeps on recent outcomes.
+
+    The groups are the indicator's binning; their WOE is estimated again on each window, so the IV
+    says how well the bins still separate good from bad. Each month's window pools the last
+    ``window_months`` months with outcomes up to it, since one month is too few for a stable IV;
+    months without a full window are left blank. IV is biased upward on small samples, so the
+    reference IV is the mean over the full windows inside the reference period, the same size as
+    the current one; only a reference shorter than one window is pooled whole. Just after the
+    reference period the current window still holds reference months, which makes the check slower
+    to react there rather than noisy. The headline is the largest relative drop of the latest
+    window. Indicators below ``min_iv`` in the reference period are not checked: relative changes
+    of a weak variable are noise.
+    """
+    dataset = monitor.dataset
+    if dataset is None:
+        raise CheckError("dataset_required", "Choose a dataset for this monitor")
+    targets, skipped, default = _indicator_targets(db, monitor, dataset)
+    frame, months, y = _dated(db, dataset, [column for _, column, _ in targets], labels=True)
+    known = y.notna()
+    # Months whose outcomes are not known yet can be neither the reference nor checked.
+    labelled = sorted(frame.loc[known, "_month"].unique())
+    if len(labelled) < 2:
+        raise CheckError("no_labelled_months", "Fewer than two months have known outcomes")
+    try:
+        reference = _reference(labelled, monitor.params, default)
+    except CheckError as error:
+        if error.code == "bad_reference" and not error.detail:  # it ends at the last labelled month
+            raise CheckError("no_labelled_months", "No labelled month after the reference period") from error
+        raise
+    after = [m for m in labelled if m > reference[-1]]
+    if not after:
+        raise CheckError("no_labelled_months", "No labelled month after the reference period")
+    window = int(monitor.params.get("window_months") or 3)
+    floor = monitor.params.get("min_iv")
+    floor = 0.1 if floor is None else float(floor)
+    groups = pd.DataFrame({str(n): rule.assign(frame[column]) for n, (_, column, rule) in enumerate(targets)})
+
+    def span(month: str) -> list[str]:
+        return [m for m in labelled if m <= month][-window:]
+
+    # The IV of every full window, and of the latest one even when the sample is shorter.
+    windows: dict[str, tuple[list[str], pd.Series]] = {}
+    for m in labelled:
+        months_in = span(m)
+        if len(months_in) == window or m == after[-1]:
+            windows[m] = (months_in, _iv(groups, y, frame["_month"].isin(months_in)))
+    inside = [
+        iv
+        for months_in, iv in windows.values()
+        if len(months_in) == window and reference[0] <= months_in[0] and months_in[-1] <= reference[-1]
+    ]
+    base = (
+        pd.concat(inside, axis=1).mean(axis=1) if inside else _iv(groups, y, frame["_month"].isin(reference))
+    )
+    if base.isna().all():
+        raise CheckError("no_labels", "The reference period has no usable labels")
+
+    checked = []
+    for n, (item, _, _) in enumerate(targets):
+        ref = base[str(n)]
+        if pd.isna(ref) or ref <= 0 or ref < floor:
+            skipped.append({**item, "reason": "low_iv", "reference": _r(ref)})
+        else:
+            checked.append(n)
+    if not checked:
+        raise CheckError(
+            "weak_indicators",
+            "No indicator reaches the minimum IV in the reference period",
+            min_iv=floor,
+            skipped=skipped,
+        )
+
+    values: dict[int, list[float | None]] = {n: [] for n in checked}
+    series = []
+    for m in months:
+        part = frame["_month"] == m
+        labels = y[part].dropna()
+        entry: dict[str, Any] = {
+            "period": m,
+            "rows": int(part.sum()),
+            "labelled": int(len(labels)),
+            "bad_rate": _r(labels.mean()) if len(labels) else None,
+            "in_reference": m in reference,
+            "value": None,
+        }
+        if m in windows:
+            months_in, iv = windows[m]
+            drops = [1 - iv[str(n)] / base[str(n)] for n in checked if pd.notna(iv[str(n)])]
+            entry |= {"value": _r(max(drops)) if drops else None, "window": [months_in[0], months_in[-1]]}
+            for n in checked:
+                values[n].append(_r(iv[str(n)]))
+        else:
+            for n in checked:
+                values[n].append(None)
+        series.append(entry)
+
+    current, latest = windows[after[-1]]
+    rows = []
+    for n in checked:
+        item, ref, now = targets[n][0], base[str(n)], latest[str(n)]
+        drop = _r(1 - now / ref) if pd.notna(now) else None
+        # How far the IV moved between reference windows, to judge the drop against.
+        spread = [iv[str(n)] for iv in inside if pd.notna(iv[str(n)])]
+        rows.append(
+            {
+                **item,
+                "reference": _r(ref),
+                "reference_range": [_r(min(spread)), _r(max(spread))] if len(spread) > 1 else None,
+                "current": _r(now),
+                "drop": drop,
+                "values": values[n],
+            }
+        )
+    rows.sort(key=lambda r: -(r["drop"] if r["drop"] is not None else -1e9))
+    worst = rows[0]
+    return Outcome(
+        worst["drop"],
+        {
+            "reference": [reference[0], reference[-1]],
+            "reference_windows": len(inside),
+            "period": current[-1],
+            "window": [current[0], current[-1]],
+            "window_size": len(current),
+            "window_months": window,
+            "min_iv": floor,
+            "indicators": rows,
+            "worst": {k: worst[k] for k in ("code", "name", "name_en", "reference", "current")}
+            | {"value": worst["drop"]},
             "skipped": skipped,
             "series": series,
         },
@@ -465,6 +623,7 @@ def rule_hit_rate(db: Session, monitor: Monitor, now: datetime | None = None) ->
 
 CHECKS = {
     "indicator_psi": indicator_psi,
+    "indicator_iv": indicator_iv,
     "score_psi": score_psi,
     "model_ks": model_ks,
     "approval_rate": approval_rate,

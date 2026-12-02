@@ -41,12 +41,12 @@ put a rule strategy online behind a real-time API, and watch it drift: in one pl
 ## ✨ Highlights
 
 - 🗂️ **Data in, profiled in seconds.** Upload a CSV and kivi-ui works out the delimiter, UTF-8 or GBK encoding, column types, the target and the date column. You get monthly volume and bad rate, column profiles and a quick IV for every feature.
-- 📏 **Indicators you can defend.** A binning workbench built on [kivi](https://github.com/gchensy/kivi): quantile, uniform, ChiMerge, decision tree, monotonic WOE, manual cut points and category groups, with special values in their own bins. Save several schemes per indicator and track monthly PSI.
+- 📏 **Indicators you can defend.** A binning workbench built on [kivi](https://github.com/gchensy/kivi): quantile, uniform, ChiMerge, decision tree, monotonic WOE, manual cut points, category groups and ordered levels (only neighbours merge, as in employment-length bands), with special values in their own bins. Save several schemes per indicator and track monthly PSI.
 - 🧮 **Scorecards without notebooks.** A training wizard with out-of-time and test splits, stepwise IV → VIF → coefficient sign → p-value selection and PDO scaling, run on a background job queue. Reports show AUC, KS and Gini per split, ROC and KS curves, deciles, coefficients, VIF and variable stability.
 - 🛡️ **Governed releases.** Models and strategies move from draft to in review, approved, online and retired. Four-eyes approval applies, and each model or strategy has one online version. Every step lands in the audit log.
 - ⚖️ **Strategies with evidence.** A rule editor over request fields, model scores and watchlists, with terminal whitelist rules. Backtests show the decision mix, bad rate per decision, hits and exclusive hits per rule, monthly approval and a swap matrix against the live version.
 - ⚡ **Real-time decisions.** `POST /api/v1/decide/{code}` with hashed API tokens and idempotent request IDs. The decision log keeps every call with its trace, watchlist fields masked.
-- 📡 **Monitoring that raises its hand.** Scheduled feature PSI, score PSI, KS, approval-rate and rule-hit checks. Alerts are claimed and resolved in an alert centre, close themselves when the metric recovers, and feed a live overview.
+- 📡 **Monitoring that raises its hand.** Scheduled feature PSI, feature IV decay, score PSI, KS, approval-rate and rule-hit checks. Alerts are claimed and resolved in an alert centre, close themselves when the metric recovers, and feed a live overview.
 - 🌗 **Bilingual, light and dark.** Every page is available in English and Chinese, in light and dark themes, and every chart has a table view.
 
 ## 🧭 How it fits together
@@ -133,7 +133,7 @@ pnpm dev
 - 12 published indicators and the online application scorecard **RETAIL_APP v1** (OOT AUC 0.731).
 - Phone blacklist and whitelist, and the admission strategy **RETAIL_APPLY**: v1 online and v2 draft, both backtested.
 - About 2,500 demo decisions over the last 30 days. They move forward with the calendar, so the overview never empties.
-- Five monitors, each run once: the feature PSI monitor flags `inquiries_6m` (claimed by the analyst), and the rule monitor has an open warning.
+- Six monitors, each run once: the feature PSI monitor flags `inquiries_6m` (claimed by the analyst), and the rule monitor has an open warning.
 
 </details>
 

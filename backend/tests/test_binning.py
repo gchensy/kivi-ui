@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from kivi.binning import bin_edges
+from kivi.datasets import load_bank
 from kivi.woe import woe_table
 from pydantic import ValidationError
 
@@ -14,6 +15,7 @@ from kivi_ui.analytics.binning import (
     Rule,
     fit,
     iv_level,
+    observed_levels,
     psi,
     psi_table_value,
     report,
@@ -211,3 +213,131 @@ def test_unusable_inputs_raise_binning_errors(sample):
     with pytest.raises(BinningError) as error:
         fit(values, pd.Series(0, index=values.index), BinSpec(method="chimerge"), "numeric")
     assert error.value.code == "binning_failed"
+
+
+# ---- Ordinal categories ------------------------------------------------------------------------
+
+EDUCATION = ["primary", "secondary", "tertiary"]
+
+
+@pytest.fixture(scope="module")
+def bank() -> tuple[pd.Series, pd.Series]:
+    frame = load_bank()
+    return frame.education, frame.target
+
+
+@pytest.fixture(scope="module")
+def grades() -> tuple[pd.Series, pd.Series]:
+    """Six ordered grades whose bad rate falls from g1 to g6, not evenly, with 2% missing."""
+    rng = np.random.default_rng(23)
+    order = [f"g{i}" for i in range(1, 7)]
+    values = pd.Series(rng.choice(order, ROWS, p=[0.1, 0.15, 0.25, 0.25, 0.15, 0.1]), dtype=object)
+    rate = values.map(dict(zip(order, [0.4, 0.33, 0.2, 0.18, 0.1, 0.05], strict=True)))
+    target = pd.Series((rng.random(ROWS) < rate).astype(int))
+    values[rng.random(ROWS) < 0.02] = None
+    return values, target
+
+
+def ordinal(order, **fields) -> BinSpec:
+    return BinSpec(method="ordinal", order=order, **fields)
+
+
+def test_ordinal_groups_adjacent_levels_and_keeps_left_out_levels_apart(bank):
+    values, target = bank
+    rule, notes = fit(values, target, ordinal(EDUCATION, bins=2), "category")
+    assert notes == []
+    assert rule.kind == "category" and rule.groups == ["c:primary, secondary", "c:tertiary"]
+    assert rule.levels == {
+        "unknown": "c:unknown",
+        "primary": "c:primary, secondary",
+        "secondary": "c:primary, secondary",
+        "tertiary": "c:tertiary",
+    }
+    assert rule.describe("c:unknown") == {"kind": "special", "value": "unknown"}
+    assert rule.describe("c:tertiary") == {"kind": "category", "value": "tertiary"}
+
+    result = report(rule, values, target)
+    assert [b["code"] for b in result["bins"]] == ["c:primary, secondary", "c:tertiary", "c:unknown"]
+    assert result["trend"] == "increasing"  # tertiary has the highest event rate
+    assert sum(b["count"] for b in result["bins"]) == len(values)
+    unknown = result["bins"][-1]
+    assert (unknown["kind"], unknown["count"]) == ("special", (values == "unknown").sum())
+
+
+@pytest.mark.parametrize("bins", [2, 3, 4])
+@pytest.mark.parametrize("direction", ["auto", "decreasing"])
+def test_ordinal_joins_only_neighbours_and_follows_the_direction(grades, bins, direction):
+    values, target = grades
+    order = [f"g{i}" for i in range(1, 7)]
+    spec = ordinal(order, bins=bins, direction=direction, min_bin_share=0.05)
+    rule, _ = fit(values, target, spec, "category")
+    assert 2 <= len(rule.groups) <= bins
+    # Each group is a run of adjacent levels, and the groups follow the order.
+    position = [rule.groups.index(rule.levels[level]) for level in order]
+    assert position == sorted(position) and set(position) == set(range(len(rule.groups)))
+
+    result = report(rule, values, target)
+    assert [b["code"] for b in result["bins"]] == [*rule.groups, "missing"]
+    woe = [b["woe"] for b in result["bins"][:-1]]
+    assert (np.diff(woe) < 0).all() and result["trend"] == "decreasing"
+
+
+def test_ordinal_direction_against_the_data_leaves_one_group(grades):
+    values, target = grades
+    rule, _ = fit(values, target, ordinal([f"g{i}" for i in range(1, 7)], direction="increasing"), "category")
+    assert len(rule.groups) == 1 and report(rule, values, target)["trend"] == "flat"
+
+
+def test_ordinal_levels_outside_the_data(bank):
+    values, target = bank
+    order = ["none", *EDUCATION, "doctorate"]
+    rule, _ = fit(values, target, ordinal(order, bins=4), "category")
+    # Levels the data lack join a neighbouring group; values outside the order and the data are "other".
+    assert rule.levels["none"] == rule.levels["primary"]
+    assert rule.levels["doctorate"] == rule.levels["tertiary"]
+    groups = rule.assign(pd.Series(["doctorate", "phd", None, "unknown"], dtype=object))
+    assert groups.tolist() == [rule.levels["tertiary"], "other", "missing", "c:unknown"]
+
+
+def test_ordinal_rule_round_trips_and_old_rules_still_load(bank):
+    values, target = bank
+    rule, _ = fit(values, target, ordinal(EDUCATION, bins=2), "category")
+    again = Rule.from_dict(json.loads(json.dumps(rule.to_dict())))
+    assert again == rule and again.groups == rule.groups
+    pd.testing.assert_series_equal(again.assign(values), rule.assign(values))
+
+    saved = {"kind": "category", "cuts": [], "special": [], "levels": {"a": "c:a", "b": "other"}}
+    old = Rule.from_dict(saved)
+    assert old.groups == [] and old.to_dict() == saved
+    assert old.describe("c:a") == {"kind": "category", "value": "a"}
+    assert old.order(["missing", "other", "c:b", "c:a"]) == ["c:a", "c:b", "other", "missing"]
+
+
+def test_ordinal_specs_are_validated(bank, sample):
+    for order in ([], ["primary"], ["primary", "secondary", "primary"]):
+        with pytest.raises(ValidationError):
+            ordinal(order)
+    assert BinSpec(method="category", order=[]).order == []
+
+    values, target = bank
+    with pytest.raises(BinningError) as error:
+        fit(values, target, ordinal(["primary", "none"]), "category")
+    assert error.value.code == "ordinal_levels"
+    with pytest.raises(BinningError) as error:
+        fit(sample[0], sample[1], ordinal(["1", "2"]), "numeric")
+    assert error.value.code == "method_mismatch"
+    many = pd.Series([f"v{i % 61}" for i in range(ROWS)])
+    with pytest.raises(BinningError) as error:
+        fit(many, target[:ROWS], ordinal(["v1", "v2"]), "category")
+    assert error.value.code == "too_many_categories"
+
+
+def test_observed_levels_count_each_value(bank):
+    values, _ = bank
+    assert observed_levels(values) == [
+        {"value": "secondary", "count": 2306},
+        {"value": "tertiary", "count": 1350},
+        {"value": "primary", "count": 678},
+        {"value": "unknown", "count": 187},
+    ]
+    assert observed_levels(pd.Series([f"v{i}" for i in range(61)])) == []

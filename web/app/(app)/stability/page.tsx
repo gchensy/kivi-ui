@@ -7,7 +7,7 @@ import { ButtonLink } from "@/components/base/buttons/button";
 import { AlertsList } from "@/components/kivi/alerts-list";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
-import { DiscriminationChart, HeatmapScale, PsiHeatmap, PsiTrendChart } from "@/components/kivi/charts/stability";
+import { DiscriminationChart, HeatmapScale, IvScale, ivDropClass, PsiHeatmap, PsiTrendChart } from "@/components/kivi/charts/stability";
 import { ChartPanel, DataTable, Panel } from "@/components/kivi/panel";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
@@ -44,6 +44,8 @@ export default function StabilityPage() {
 
   const { monthly = [], months = [], feature_psi: features = [], monitors = {}, alerts = [] } = data as Required<StabilityView>;
   const th = data.thresholds ?? { warn: 0.1, alert: 0.25 };
+  const ivFeatures = data.feature_iv ?? [];
+  const ivTh = data.iv_thresholds ?? { warn: 0.3, alert: 0.5 };
   const f = (v: number | null | undefined, d = 3) => i18n.num(v ?? null, { minimumFractionDigits: d, maximumFractionDigits: d });
   const fmt2 = (v: number) => i18n.num(v, { minimumFractionDigits: 2 });
   const ranAt = (kind: MonitorKind) => {
@@ -160,6 +162,44 @@ export default function StabilityPage() {
             rows={features.map((row) => ({
               key: row.name,
               cells: Object.fromEntries([["feature", i18n.pick(row.label)], ...months.map((m, i) => [m, f(row.values[i])])]),
+            }))}
+          />
+        }
+      />
+
+      <ChartPanel
+        title={t("stability.featureIv")}
+        description={`${t("stability.featureIvDesc", { n: data.iv_window ?? 3 })} · ${ranAt("indicator_iv")}`}
+        legend={<IvScale thresholds={ivTh} />}
+        chartClassName="h-auto"
+        chart={
+          ivFeatures.length ? (
+            <PsiHeatmap
+              features={ivFeatures}
+              months={months}
+              monthly={monthly}
+              thresholds={ivTh}
+              metric="IV"
+              classify={(value, row) => ivDropClass(value, row.reference, ivTh)}
+            />
+          ) : (
+            <Missing text={ranAt("indicator_iv")} />
+          )
+        }
+        table={
+          <DataTable
+            columns={[
+              { key: "feature", label: t("stability.feature") },
+              { key: "reference", label: t("stability.ivReference"), align: "end" },
+              ...months.map((m) => ({ key: m, label: i18n.month(m), align: "end" as const })),
+            ]}
+            rows={ivFeatures.map((row) => ({
+              key: row.name,
+              cells: Object.fromEntries([
+                ["feature", i18n.pick(row.label)],
+                ["reference", f(row.reference)],
+                ...months.map((m, i) => [m, f(row.values[i])]),
+              ]),
             }))}
           />
         }

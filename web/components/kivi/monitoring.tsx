@@ -6,6 +6,7 @@ import {
   RiGitBranchLine,
   RiLineChartLine,
   RiPulseLine,
+  RiScales3Line,
   type RemixiconComponentType,
 } from "@remixicon/react";
 
@@ -18,12 +19,17 @@ import { STATUS_COLOR, type StatusLevel } from "./status";
 type I18n = ReturnType<typeof useI18n>;
 type Thresholds = { warn: number; alert: number };
 
-export const KINDS: MonitorKind[] = ["score_psi", "indicator_psi", "model_ks", "approval_rate", "rule_hit_rate"];
+export const KINDS: MonitorKind[] = ["score_psi", "indicator_psi", "indicator_iv", "model_ks", "approval_rate", "rule_hit_rate"];
 export const SHIFT_KINDS = new Set<MonitorKind>(["approval_rate", "rule_hit_rate"]);
-export const MODEL_KINDS = new Set<MonitorKind>(["score_psi", "model_ks", "indicator_psi"]);
+export const MODEL_KINDS = new Set<MonitorKind>(["score_psi", "model_ks", "indicator_psi", "indicator_iv"]);
+/** Checks on model inputs or chosen indicators. */
+export const INDICATOR_KINDS = new Set<MonitorKind>(["indicator_psi", "indicator_iv"]);
+/** Checks whose value is a relative drop against the reference period (positive is worse). */
+export const DROP_KINDS = new Set<MonitorKind>(["model_ks", "indicator_iv"]);
 
 export const KIND_ICON: Record<MonitorKind, RemixiconComponentType> = {
   indicator_psi: RiBarChartGroupedLine,
+  indicator_iv: RiScales3Line,
   score_psi: RiPulseLine,
   model_ks: RiLineChartLine,
   approval_rate: RiCheckDoubleLine,
@@ -38,25 +44,25 @@ export function levelFor(kind: MonitorKind, value: number | null | undefined, t:
 }
 
 /**
- * The value as people read it. The API stores the KS check as a relative drop (positive is worse);
- * it is shown as the change against the reference, so a 10% drop reads "−10%".
+ * The value as people read it. The API stores the KS and IV checks as a relative drop (positive is
+ * worse); they are shown as the change against the reference, so a 10% drop reads "−10%".
  */
 export function displayValue(kind: MonitorKind, value: number): number {
-  return kind === "model_ks" ? -value : value;
+  return DROP_KINDS.has(kind) ? -value : value;
 }
 
-/** A monitor value in its own unit: PSI as a decimal, KS change as a percentage, shifts in points. */
+/** A monitor value in its own unit: PSI as a decimal, KS and IV changes as percentages, shifts in points. */
 export function formatValue(kind: MonitorKind, value: number | null | undefined, i18n: I18n, signed = true): string {
   if (value === null || value === undefined) return "—";
   if (kind === "score_psi" || kind === "indicator_psi") return i18n.num(value, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   const sign = signed ? "exceptZero" : "auto";
-  if (kind === "model_ks") return i18n.num(displayValue(kind, value) * 100, { maximumFractionDigits: 1, signDisplay: sign }) + "%";
+  if (DROP_KINDS.has(kind)) return i18n.num(displayValue(kind, value) * 100, { maximumFractionDigits: 1, signDisplay: sign }) + "%";
   return `${i18n.num(value * 100, { maximumFractionDigits: 1, signDisplay: sign })} pp`;
 }
 
-/** Thresholds keep their sign for the KS check ("−10%"), and read as sizes for shifts ("5 pp"). */
+/** Thresholds keep their sign for the KS and IV checks ("−10%"), and read as sizes for shifts ("5 pp"). */
 export function formatThreshold(kind: MonitorKind, value: number, i18n: I18n): string {
-  return formatValue(kind, value, i18n, kind === "model_ks");
+  return formatValue(kind, value, i18n, DROP_KINDS.has(kind));
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");

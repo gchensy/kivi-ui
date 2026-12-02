@@ -18,7 +18,7 @@ import {
 import { useI18n } from "@/lib/i18n/provider";
 import type { MonitorKind, MonitorRun, RunFacts, SeriesPoint } from "@/lib/types";
 
-import { displayValue, formatThreshold, formatValue, levelFor } from "../monitoring";
+import { displayValue, DROP_KINDS, formatThreshold, formatValue, levelFor } from "../monitoring";
 import { STATUS_COLOR } from "../status";
 import {
   ANIMATION,
@@ -161,7 +161,7 @@ export function RunHistoryChart({ runs, kind, thresholds }: { runs: MonitorRun[]
     .reverse()
     .map((r) => ({ ...r, at: new Date(r.created_at).getTime(), shown: r.value === null ? null : displayValue(kind, r.value) }));
   const shift = kind === "approval_rate" || kind === "rule_hit_rate";
-  const ks = kind === "model_ks";
+  const ks = DROP_KINDS.has(kind);
   const values = data.map((d) => d.shown ?? 0);
   const top = niceCeil(Math.max(thresholds.alert * 1.2, ...values.map(Math.abs)));
   const symmetric = shift || ks;

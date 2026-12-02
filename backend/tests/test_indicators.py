@@ -164,6 +164,42 @@ def test_binning_preview_rules(ana, dataset):
     assert [b["code"] for b in result["bins"]] == ["c:east", "c:south", "other", "missing"]
 
 
+def test_ordinal_binning_of_a_category_indicator(ana, dataset):
+    city = create(ana, dataset, "city").json()
+    url = f"{API}/{city['id']}"
+    counts = loan_frame().city.value_counts()
+    levels = [{"value": str(v), "count": int(n)} for v, n in counts.items()]
+    assert ana.post(f"{url}/binning", json={"method": "category"}).json()["levels"] == levels
+
+    spec = {"method": "ordinal", "order": ["north", "south", "east"], "bins": 3, "min_bin_share": 0.05}
+    result = ana.post(f"{url}/binning", json=spec)
+    assert result.status_code == 200, result.json()
+    result = result.json()
+    assert result["rule"]["groups"] == ["c:north", "c:south", "c:east"]
+    assert [b["code"] for b in result["bins"]] == ["c:north", "c:south", "c:east", "missing"]
+    assert result["trend"] == "increasing" and result["levels"] == levels
+
+    # A level left out of the order keeps a bin of its own, shown as a special value.
+    partial = ana.post(f"{url}/binning", json=spec | {"order": ["north", "south"]}).json()
+    east = next(b for b in partial["bins"] if b["code"] == "c:east")
+    assert east["kind"] == "special" and partial["rule"]["groups"] == ["c:north", "c:south"]
+
+    saved = ana.post(f"{url}/schemes", json={"name": "ordinal", "spec": spec})
+    assert saved.status_code == 201, saved.json()
+    assert (saved.json()["method"], saved.json()["spec"]["order"]) == ("ordinal", ["north", "south", "east"])
+    detail = ana.get(url).json()
+    assert detail["default_scheme"]["method"] == "ordinal"
+    assert ana.get(f"{url}/stability").status_code == 200
+
+    too_few = ana.post(f"{url}/binning", json=spec | {"order": ["north", "west"]})
+    assert too_few.status_code == 400 and too_few.json()["code"] == "ordinal_levels"
+    assert ana.post(f"{url}/binning", json=spec | {"order": ["north"]}).json()["code"] == "validation_error"
+    income = create(ana, dataset, "income").json()
+    mismatch = ana.post(f"{API}/{income['id']}/binning", json=spec)
+    assert mismatch.status_code == 400 and mismatch.json()["code"] == "method_mismatch"
+    assert ana.post(f"{API}/{income['id']}/binning", json={}).json()["levels"] == []
+
+
 def test_schemes_and_defaults(ana, dataset):
     income = create(ana, dataset, "income").json()
     url = f"{API}/{income['id']}"

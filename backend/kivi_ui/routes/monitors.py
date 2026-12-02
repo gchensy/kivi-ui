@@ -31,6 +31,7 @@ from .datasets import ensure_owner
 
 router = APIRouter(tags=["monitoring"])
 MODEL_KINDS = {"score_psi", "model_ks"}
+INDICATOR_KINDS = {"indicator_psi", "indicator_iv"}
 STRATEGY_KINDS = {"approval_rate", "rule_hit_rate"}
 
 
@@ -110,12 +111,12 @@ def detail(db: Session, monitor: Monitor) -> MonitorDetail:
 
 
 def _check_targets(db: Session, kind: str, model_id, strategy_id, dataset_id, indicator_ids) -> None:
-    if kind in MODEL_KINDS or kind == "indicator_psi":
+    if kind in MODEL_KINDS | INDICATOR_KINDS:
         if strategy_id:
             raise ApiError(422, "invalid_target", "This check takes a model or indicators, not a strategy")
         if kind in MODEL_KINDS and not model_id:
             raise ApiError(422, "model_required", "Choose the model to monitor")
-        if kind == "indicator_psi" and not (model_id or indicator_ids):
+        if kind in INDICATOR_KINDS and not (model_id or indicator_ids):
             raise ApiError(422, "indicators_required", "Choose a model or indicators to monitor")
         if not dataset_id:
             raise ApiError(422, "dataset_required", "Choose a dataset for this monitor")
@@ -131,6 +132,8 @@ def _check_targets(db: Session, kind: str, model_id, strategy_id, dataset_id, in
     if dataset_id and db.get(Dataset, dataset_id) is None:
         raise ApiError(404, "dataset_not_found", "Dataset not found")
     if indicator_ids:
+        # Saved params hold the ids as strings, new ones arrive as UUIDs.
+        indicator_ids = [uuid.UUID(str(i)) for i in indicator_ids]
         found = set(db.scalars(select(Indicator.id).where(Indicator.id.in_(indicator_ids))))
         if missing := [str(i) for i in indicator_ids if i not in found]:
             raise ApiError(404, "indicator_not_found", "Indicator not found", {"ids": missing})
@@ -168,7 +171,7 @@ def list_monitors(
 @router.post("/monitors", response_model=MonitorDetail, status_code=status.HTTP_201_CREATED)
 def create_monitor(body: MonitorIn, request: Request, user: CurrentUser, db: Db) -> MonitorDetail:
     dataset_id = body.dataset_id
-    if body.kind in MODEL_KINDS | {"indicator_psi"} and body.model_id and not dataset_id:
+    if body.kind in MODEL_KINDS | INDICATOR_KINDS and body.model_id and not dataset_id:
         # Default to the sample the online version was trained on.
         version = db.scalar(
             select(ModelVersion).where(
@@ -177,7 +180,7 @@ def create_monitor(body: MonitorIn, request: Request, user: CurrentUser, db: Db)
         )
         dataset_id = version.dataset_id if version else None
     _check_targets(db, body.kind, body.model_id, body.strategy_id, dataset_id, body.params.indicator_ids)
-    if body.params.indicator_ids and body.kind != "indicator_psi":
+    if body.params.indicator_ids and body.kind not in INDICATOR_KINDS:
         raise ApiError(422, "invalid_target", "Only indicator checks take indicators")
     monitor = Monitor(
         name=body.name.strip(),

@@ -27,6 +27,13 @@ const FIELD = "h-8 min-w-0 rounded-lg bg-background-tertiary-default px-2 text-b
 
 const isGroup = (item: RuleCondition | RuleGroup): item is RuleGroup => "items" in item;
 
+/** The first free code R<n> (two digits at least), counting from the number of rules. */
+export function nextRuleCode(rules: { code: string }[]): string {
+  let n = rules.length + 1;
+  while (rules.some((r) => r.code === `R${String(n).padStart(2, "0")}`)) n += 1;
+  return `R${String(n).padStart(2, "0")}`;
+}
+
 function numberOrText(text: string, numeric: boolean): unknown {
   const trimmed = text.trim();
   if (numeric && trimmed !== "" && Number.isFinite(Number(trimmed))) return Number(trimmed);
@@ -332,11 +339,7 @@ export function RulesEditor({ definition, onChange, options }: { definition: Str
     rules.splice(index + delta, 0, rule);
     onChange({ ...definition, rules });
   };
-  const nextCode = () => {
-    let n = definition.rules.length + 1;
-    while (definition.rules.some((r) => r.code === `R${String(n).padStart(2, "0")}`)) n += 1;
-    return `R${String(n).padStart(2, "0")}`;
-  };
+  const nextCode = () => nextRuleCode(definition.rules);
   return (
     <div className="flex flex-col gap-3">
       {definition.rules.map((rule, index) => (

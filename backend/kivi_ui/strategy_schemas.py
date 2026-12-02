@@ -60,6 +60,90 @@ class EvaluateIn(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+class MineIn(BaseModel):
+    """Search a labelled dataset for single-threshold rules (kivi.rules.rule_candidates)."""
+
+    dataset_id: uuid.UUID
+    method: Literal["tree", "ks"] = "tree"
+    max_bins: int = Field(5, ge=2, le=20)
+    min_hit_rate: float = Field(0.01, ge=0, le=1)
+    min_lift: float = Field(2.0, ge=0, le=100)
+    columns: list[str] | None = Field(None, min_length=1, max_length=500)
+
+
+class MinedRule(BaseModel):
+    """A rule in the strategy language, without its code; the editor numbers it on insert."""
+
+    name: str
+    name_en: str | None
+    enabled: bool
+    decision: Decision
+    terminal: bool
+    reason: str
+    when: dict[str, Any]
+
+
+class Overlap(BaseModel):
+    code: str
+    hits: int
+
+
+class Skipped(BaseModel):
+    column: str
+    field: str
+    reason: Literal["infinite", "one_class"]
+
+
+class Candidate(BaseModel):
+    key: str
+    column: str = Field(description="The searched column, by SQL name")
+    field: str = Field(description="The field the rule reads: the header, as requests send it")
+    label: str | None
+    label_en: str | None
+    operator: Literal[">", "<="]
+    op: Literal["gt", "le"]
+    threshold: float
+    hits: int
+    hit_rate: float | None
+    known: int
+    bad: int
+    bad_rate: float | None
+    lift: float | None
+    new_hits: int | None = Field(description="Hits among the rows the version passes today")
+    new_bad: int | None
+    new_bad_rate: float | None
+    approval_rate_after: float | None
+    approved_bad_rate_after: float | None
+    overlaps: list[Overlap] = Field(description="Existing rules sharing the most hits, at most three")
+    rule: MinedRule
+
+
+class Baseline(BaseModel):
+    approval_rate: float | None
+    approved_bad_rate: float | None
+
+
+class MineOut(BaseModel):
+    dataset: dict[str, Any]
+    method: str
+    max_bins: int
+    min_hit_rate: float
+    min_lift: float
+    columns: list[str]
+    skipped: list[Skipped]
+    rows: int
+    known: int
+    bad_rate: float | None
+    baseline: Baseline | None = Field(description="The version on this dataset; null when it cannot run")
+    baseline_error: str | None = None
+    missing_fields: list[str] = Field(
+        default_factory=list, description="Fields the rules read that the dataset lacks (treated as empty)"
+    )
+    candidates: list[Candidate]
+    total: int
+    seconds: float
+
+
 class StrategyVersionSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -381,6 +381,7 @@ export default function StrategyVersionPage() {
     <>
       <PageHeader
         title={`${indicatorName(version.strategy, i18n.locale)} · v${version.version}`}
+        crumbs={[{ label: indicatorName(version.strategy, i18n.locale), href: `/strategies/${id}` }, { label: `v${version.version}` }]}
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
             <VersionStatusChip status={version.status} />

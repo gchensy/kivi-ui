@@ -13,6 +13,7 @@ import {
   RiPulseLine,
   RiRadarLine,
   RiRulerLine,
+  RiSearchLine,
   RiSettings4Line,
   RiSideBarFill,
   RiStackLine,
@@ -20,13 +21,15 @@ import {
   RiUserForbidLine,
 } from "@remixicon/react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState, type ComponentType } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 
 import { ThemeToggle } from "@/components/application/theme/theme-toggle";
 import { Avatar } from "@/components/base/avatar/avatar";
 import { Badge } from "@/components/base/badges/badge";
+import { CloseButton } from "@/components/base/buttons/close-button";
 import { Dropdown, DropdownDivider, DropdownItem, DropdownPopover, DropdownTrigger } from "@/components/base/dropdown/dropdown";
+import { Kbd } from "@/components/base/kbd/kbd";
 import { initials } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
 import { useSignOut } from "@/lib/queries";
@@ -93,6 +96,26 @@ export function navGroups(pendingUsers?: number, activeAlerts?: number): NavGrou
 
 function isActive(pathname: string, href: string) {
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
+}
+
+/** Settings lives in the account menu, not the nav, but it is still a section of its own. */
+const SETTINGS_ENTRY: NavEntry = { href: "/settings", key: "settings", icon: RiSettings4Line };
+
+/** The section a path belongs to: the nav entry with the longest matching href. */
+export function navEntryFor(pathname: string): NavEntry | undefined {
+  return [...navGroups().flatMap((group) => group.items), SETTINGS_ENTRY]
+    .filter((entry) => isActive(pathname, entry.href))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+}
+
+/** "⌘L" on Apple keyboards, "Ctrl L" elsewhere. False on the server, so the first paint never mismatches. */
+const noSubscribe = () => () => {};
+function useIsMac() {
+  return useSyncExternalStore(
+    noSubscribe,
+    () => /Mac|iPhone|iPad/.test(navigator.platform),
+    () => false,
+  );
 }
 
 function NavLink({ entry, collapsed, active, onNavigate }: { entry: NavEntry; collapsed: boolean; active: boolean; onNavigate?: () => void }) {
@@ -200,13 +223,69 @@ export function Sidebar({
   className?: string;
 }) {
   const { t } = useI18n();
+  const router = useRouter();
   const pathname = usePathname() ?? "/";
+  const isMac = useIsMac();
   const [collapsedState, setCollapsed] = useState(false);
   const collapsed = mobile ? false : collapsedState;
-  const groups = navGroups(pendingUsers, activeAlerts).filter((g) => !g.adminOnly || user.role === "admin");
+  const [searchActive, setSearchActive] = useState(false);
+  const [query, setQuery] = useState("");
+  const asideRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Quick search filters the nav in place. Labels match in the current
+  // language; the entry key matches too, so "models" finds 模型管理.
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = (entry: NavEntry) =>
+    !needle || [t(`nav.${entry.key}`), entry.key].some((text) => text.toLocaleLowerCase().includes(needle));
+  const groups = navGroups(pendingUsers, activeAlerts)
+    .filter((g) => !g.adminOnly || user.role === "admin")
+    .map((g) => ({ ...g, items: g.items.filter(matches) }))
+    .filter((g) => g.items.length > 0);
+  const firstMatch = groups[0]?.items[0];
+
+  const activateSearch = useCallback(() => {
+    if (!mobile) setCollapsed(false);
+    setSearchActive(true);
+    inputRef.current?.focus();
+  }, [mobile]);
+
+  const deactivateSearch = useCallback((restoreFocus: boolean) => {
+    setQuery("");
+    setSearchActive(false);
+    if (restoreFocus) window.requestAnimationFrame(() => triggerRef.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (!searchActive) return;
+    // A click anywhere but the field ends the search, a nav link included.
+    const onOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Node && fieldRef.current?.contains(event.target)) return;
+      deactivateSearch(false);
+    };
+    document.addEventListener("click", onOutsideClick);
+    return () => document.removeEventListener("click", onOutsideClick);
+  }, [searchActive, deactivateSearch]);
+
+  // ⌘L / Ctrl+L opens the search, as in BoardUI. Only the docked sidebar
+  // listens, and only while it is on screen (it is display:none below lg).
+  useEffect(() => {
+    if (mobile) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "l") return;
+      if (!asideRef.current?.offsetParent) return;
+      event.preventDefault();
+      activateSearch();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobile, activateSearch]);
 
   return (
     <aside
+      ref={asideRef}
       className={cx(
         "flex h-full shrink-0 flex-col justify-between overflow-hidden rounded-3xl border border-border-button-white bg-background-secondary-default shadow-sidebar transition-[width] duration-300",
         collapsed ? "w-[60px] px-[11px] py-3" : "w-[260px] p-3",
@@ -234,7 +313,10 @@ export function Sidebar({
               type="button"
               aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
               aria-expanded={!collapsed}
-              onClick={() => setCollapsed(!collapsedState)}
+              onClick={() => {
+                if (!collapsedState) deactivateSearch(false);
+                setCollapsed(!collapsedState);
+              }}
               className={cx("cursor-pointer text-foreground-icon-secondary", collapsed && "flex w-9 justify-center")}
             >
               <RiSideBarFill className={cx("size-5", collapsed ? "" : "-scale-x-100")} aria-hidden />
@@ -242,7 +324,69 @@ export function Sidebar({
           )}
         </div>
 
+        {searchActive && !collapsed ? (
+          <div
+            ref={fieldRef}
+            className="flex w-full items-center gap-2 rounded-full bg-background-tertiary-default py-2 ps-2 pe-2.5 ring-2 ring-border-button-active ring-inset"
+          >
+            <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+            <input
+              ref={inputRef}
+              // Focused as it mounts, so keys typed right after ⌘L are not lost.
+              autoFocus
+              type="search"
+              aria-label={t("nav.searchLabel")}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                // Enter and Escape belong to the IME while it is composing pinyin.
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  deactivateSearch(true);
+                } else if (event.key === "Enter" && firstMatch) {
+                  event.preventDefault();
+                  router.push(firstMatch.href);
+                  deactivateSearch(false);
+                  onClose?.();
+                }
+              }}
+              placeholder={t("nav.searchPlaceholder")}
+              className="min-w-0 flex-1 bg-transparent text-body-medium text-text-primary outline-none placeholder:text-text-tertiary [&::-webkit-search-cancel-button]:hidden"
+            />
+            <CloseButton size="2xs" aria-label={t("nav.clearSearch")} onClick={() => deactivateSearch(true)} className="bg-background-tertiary-hover" />
+          </div>
+        ) : (
+          <button
+            ref={triggerRef}
+            type="button"
+            aria-label={t("nav.quickSearch")}
+            aria-keyshortcuts={mobile ? undefined : isMac ? "Meta+L" : "Control+L"}
+            title={collapsed ? t("nav.quickSearch") : undefined}
+            onClick={activateSearch}
+            className={cx(
+              "flex cursor-pointer items-center gap-2 rounded-full bg-background-tertiary-default p-2 outline-none hover:bg-background-tertiary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+              "transition-[width,background-color] duration-300",
+              collapsed ? "w-9" : "w-full",
+            )}
+          >
+            <span className={cx("flex min-w-0 items-center gap-2", !collapsed && "flex-1")}>
+              <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+              <span
+                className={cx(
+                  "overflow-hidden text-body-medium whitespace-nowrap text-text-secondary transition-[max-width,opacity] duration-300",
+                  collapsed ? "max-w-0 opacity-0" : "max-w-[160px] opacity-100",
+                )}
+              >
+                {t("nav.quickSearch")}
+              </span>
+            </span>
+            {!collapsed && !mobile && <Kbd aria-hidden>{isMac ? "⌘L" : "Ctrl L"}</Kbd>}
+          </button>
+        )}
+
         <nav className="flex flex-col gap-4">
+          {groups.length === 0 && <p className="px-2 py-1 text-body-regular text-text-tertiary">{t("nav.noResults")}</p>}
           {groups.map((group) => (
             <div key={group.key || "home"} className="flex flex-col gap-1">
               {group.key && !collapsed && (

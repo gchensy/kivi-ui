@@ -129,7 +129,11 @@ export default function TrainPage() {
 
   return (
     <>
-      <PageHeader title={t("mdl.wizardTitle", { name: indicatorName(model.data, i18n.locale) })} subtitle={t("mdl.wizardDesc")} />
+      <PageHeader
+        title={t("mdl.wizardTitle", { name: indicatorName(model.data, i18n.locale) })}
+        subtitle={t("mdl.wizardDesc")}
+        crumbs={[{ label: indicatorName(model.data, i18n.locale), href: `/models/${id}` }, { label: t("mdl.train") }]}
+      />
 
       <Step n={1} title={t("mdl.step1")} description={t("mdl.step1Desc")}>
         <div className="grid gap-4 md:grid-cols-4">

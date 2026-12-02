@@ -19,7 +19,9 @@ import { useState } from "react";
 
 import { Chip } from "@/components/base/badges/chip";
 import { Button, ButtonLink } from "@/components/base/buttons/button";
+import { ProgressBar } from "@/components/base/progress/progress";
 import { Textarea } from "@/components/base/textarea/textarea";
+import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
 import { BandsChart, KsCurveChart, RocChart, SPLIT_COLOR, SPLIT_ORDER } from "@/components/kivi/charts/models";
@@ -27,7 +29,6 @@ import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
 import { VersionStatusChip } from "@/components/kivi/model-status";
-import { Notice } from "@/components/kivi/notice";
 import { ChartPanel, DataTable, MetricSwitch, Panel } from "@/components/kivi/panel";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
@@ -193,6 +194,37 @@ function pValue(p: number, i18n: ReturnType<typeof useI18n>): string {
   return p < 0.0001 ? "< 0.0001" : i18n.num(p, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
 }
 
+/** Where each training step ends, as the job reports its share of the work. */
+const TRAINING_STAGES = [
+  ["load", 0.1],
+  ["binning", 0.6],
+  ["select", 0.88],
+  ["fit", Infinity],
+] as const;
+
+/** The training job's progress: a sweeping bar while it waits in the queue, then the step it is on. */
+function TrainingProgress({ jobId }: { jobId: string | null }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const job = useQuery({
+    queryKey: ["jobs", jobId],
+    queryFn: ({ signal }) => api<Job>(`/jobs/${jobId}`, { signal }),
+    enabled: Boolean(jobId),
+    refetchInterval: 1000,
+  });
+  const share = job.data?.progress ?? 0;
+  const waiting = !job.data || job.data.status === "queued";
+  const stage = TRAINING_STAGES.find(([, end]) => share < end)?.[0] ?? "fit";
+  return (
+    <ProgressBar
+      label={waiting ? t("training.progress") : t(`training.stages.${stage}`)}
+      value={share * 100}
+      isIndeterminate={waiting}
+      description={t("mdl.trainingDesc")}
+    />
+  );
+}
+
 export default function VersionPage() {
   const i18n = useI18n();
   const { t } = i18n;
@@ -205,10 +237,9 @@ export default function VersionPage() {
   const [scoring, setScoring] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [bandMetric, setBandMetric] = useState<"share" | "bad_rate">("share");
-  const [notice, setNotice] = useState<string | null>(null);
 
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
-  if (!query.data || !me.data) return <PageSkeleton />;
+  if (!query.data || !me.data) return <PageSkeleton variant="detail" />;
   const version = query.data;
   const isAdmin = me.data.role === "admin";
   const isAuthor = version.author?.id === me.data.id;
@@ -262,10 +293,7 @@ export default function VersionPage() {
 
       {version.status === "training" && (
         <Panel title={t("mdl.trainingTitle")}>
-          <p className="flex items-center gap-2 text-body-regular text-text-secondary">
-            <RiLoader4Line className="size-5 animate-spin text-accent-500" aria-hidden />
-            {t("mdl.trainingDesc")}
-          </p>
+          <TrainingProgress jobId={version.job_id} />
         </Panel>
       )}
       {version.status === "failed" && (
@@ -546,7 +574,7 @@ export default function VersionPage() {
           setAction(null);
           client.setQueryData(["versions", v.id], v);
           client.invalidateQueries({ queryKey: ["models"] });
-          setNotice(`${t(`mdl.reviewActions.${done}`)} · v${v.version}`);
+          toast.success(`${t(`mdl.reviewActions.${done}`)} · v${v.version}`);
         }}
       />
       <ScoreModal version={version} isOpen={scoring} onClose={() => setScoring(false)} />
@@ -562,7 +590,6 @@ export default function VersionPage() {
           router.replace(`/models/${id}`);
         }}
       />
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

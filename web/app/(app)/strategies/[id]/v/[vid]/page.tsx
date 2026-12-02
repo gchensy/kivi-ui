@@ -20,6 +20,7 @@ import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/base/tabs/tabs";
 import { Textarea } from "@/components/base/textarea/textarea";
+import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
 import { DecisionMixBar, PassRateChart, SwapMatrix } from "@/components/kivi/charts/strategies";
@@ -27,7 +28,6 @@ import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
 import { VersionStatusChip } from "@/components/kivi/model-status";
-import { Notice } from "@/components/kivi/notice";
 import { Panel } from "@/components/kivi/panel";
 import { DECISION_CHIP, RulesEditor, RulesView, TraceView } from "@/components/kivi/rules";
 import { SelectField } from "@/components/kivi/select-field";
@@ -342,7 +342,6 @@ export default function StrategyVersionPage() {
   const [draft, setDraft] = useState<StrategyDefinition | null>(null);
   const [action, setAction] = useState<Action | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const [tab, setTab] = useState("rules");
   useEffect(() => {
     if (version) setDraft(version.definition);
@@ -353,12 +352,12 @@ export default function StrategyVersionPage() {
     onSuccess: (v) => {
       client.setQueryData(["strategy-versions", vid], v);
       client.invalidateQueries({ queryKey: ["strategies"] });
-      setNotice(t("stg.saved"));
+      toast.success(t("stg.saved"));
     },
   });
 
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
-  if (!version || !draft || !me.data) return <PageSkeleton />;
+  if (!version || !draft || !me.data) return <PageSkeleton variant="detail" />;
   const isAdmin = me.data.role === "admin";
   const isAuthor = version.author?.id === me.data.id;
   const editable = version.status === "draft" && (isAdmin || isAuthor);
@@ -459,7 +458,7 @@ export default function StrategyVersionPage() {
           const done = action;
           setAction(null);
           update(v);
-          setNotice(`${t(`mdl.reviewActions.${done}`)} · v${v.version}`);
+          toast.success(`${t(`mdl.reviewActions.${done}`)} · v${v.version}`);
         }}
       />
       <ConfirmDelete
@@ -474,7 +473,6 @@ export default function StrategyVersionPage() {
           router.replace(`/strategies/${id}`);
         }}
       />
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

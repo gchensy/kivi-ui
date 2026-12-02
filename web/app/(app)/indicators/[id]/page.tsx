@@ -21,6 +21,7 @@ import { Input } from "@/components/base/input/input";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Slider } from "@/components/base/slider/slider";
 import { Textarea } from "@/components/base/textarea/textarea";
+import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { BinChart, type BinMetric } from "@/components/kivi/charts/indicators";
 import { Legend } from "@/components/kivi/charts/kit";
@@ -28,7 +29,6 @@ import { PsiBars } from "@/components/kivi/charts/stability";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
-import { Notice } from "@/components/kivi/notice";
 import { ChartPanel, DataTable, MetricSwitch, Panel } from "@/components/kivi/panel";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton, Skeleton } from "@/components/kivi/states";
@@ -187,7 +187,6 @@ export default function IndicatorPage() {
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   // Start the workbench from the default scheme's parameters.
   useEffect(() => {
@@ -228,7 +227,7 @@ export default function IndicatorPage() {
     onSuccess: (scheme) => {
       setSaving(false);
       setSaveError(null);
-      setNotice(t("ind.schemeSaved", { name: scheme.name }));
+      toast.success(t("ind.schemeSaved", { name: scheme.name }));
       refresh();
     },
     onError: (err) => setSaveError(errorMessage(err, t)),
@@ -240,7 +239,7 @@ export default function IndicatorPage() {
   });
 
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
-  if (!indicator || !spec || !me.data) return <PageSkeleton />;
+  if (!indicator || !spec || !me.data) return <PageSkeleton variant="detail" />;
   const canDelete = me.data.role === "admin" || indicator.owner?.id === me.data.id;
   const name = indicatorName(indicator, i18n.locale);
   const result = preview.data;
@@ -520,7 +519,7 @@ export default function IndicatorPage() {
         )}
       </div>
 
-      <EditModal key={indicator.updated_at} indicator={indicator} isOpen={editing} onClose={() => setEditing(false)} onSaved={(next) => { refresh(next); setNotice(t("ind.saved")); }} />
+      <EditModal key={indicator.updated_at} indicator={indicator} isOpen={editing} onClose={() => setEditing(false)} onSaved={(next) => { refresh(next); toast.success(t("ind.saved")); }} />
       <SaveSchemeModal
         isOpen={saving}
         onClose={() => setSaving(false)}
@@ -541,7 +540,6 @@ export default function IndicatorPage() {
           router.replace("/indicators");
         }}
       />
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

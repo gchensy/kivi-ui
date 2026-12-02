@@ -9,10 +9,11 @@ import {
   RiDeleteBinLine,
   RiFolderAddLine,
 } from "@remixicon/react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
+import { ComboBox, ComboBoxItem } from "@/components/base/combobox/combobox";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Switch } from "@/components/base/switch/switch";
 import { useI18n } from "@/lib/i18n/provider";
@@ -79,18 +80,77 @@ function ValueText({
   );
 }
 
+const FIELD_SOURCES = ["column", "indicator", "model"] as const;
+
+type FieldOption = FieldOptions["fields"][number] & { id: string };
+
+/**
+ * The condition's field: type any name (model:CODE.score included), or pick
+ * from the dataset's columns, indicators and model scores. Matches the name
+ * or its label, so 年龄 finds `age`; each row names its source.
+ *
+ * One flat list through `defaultItems`, filtered by React Aria, as BoardUI's
+ * ComboBox expects. Static rows rebuilt per keystroke, or filtered sections,
+ * hand React Aria's collection nodes to React's dev profiler, which throws
+ * ("childNodes is not supported").
+ */
+function FieldPicker({ value, onChange, options }: { value: string; onChange: (field: string) => void; options: FieldOptions | undefined }) {
+  const { t } = useI18n();
+  const rows = useMemo(
+    () =>
+      FIELD_SOURCES.flatMap((source) =>
+        (options?.fields ?? []).filter((f) => f.source === source).map((f): FieldOption => ({ ...f, id: f.name })),
+      ),
+    [options],
+  );
+  const labels = useMemo(() => new Map(rows.map((f) => [f.name, f.label ?? ""])), [rows]);
+  return (
+    <ComboBox
+      aria-label={t("stg.field")}
+      size="small"
+      allowsCustomValue
+      menuTrigger="focus"
+      inputValue={value}
+      onInputChange={onChange}
+      // The selection mirrors the text, so picking a row always writes its name,
+      // even after the text was edited away from the same field.
+      selectedKey={labels.has(value) ? value : null}
+      onSelectionChange={(key) => {
+        if (key !== null) onChange(String(key));
+      }}
+      defaultItems={rows}
+      defaultFilter={(name, input) => {
+        const needle = input.trim().toLocaleLowerCase();
+        return !needle || name.toLocaleLowerCase().includes(needle) || (labels.get(name) ?? "").toLocaleLowerCase().includes(needle);
+      }}
+      placeholder={t("stg.field")}
+      emptyMessage={t("fields.empty")}
+      className="w-[240px] [&_input]:font-mono"
+      popoverClassName="min-w-[340px]"
+    >
+      {(f) => (
+        <ComboBoxItem id={f.id} textValue={f.name}>
+          <span className="truncate font-mono">{f.name}</span>
+          <span className="ms-auto flex shrink-0 items-center gap-1.5 text-body-2-regular text-text-tertiary">
+            {f.label && <span className="max-w-[140px] truncate">{f.label}</span>}
+            <span className="rounded-md bg-background-tertiary-default px-1.5 text-caption-1-medium">{t(`fields.${f.source}`)}</span>
+          </span>
+        </ComboBoxItem>
+      )}
+    </ComboBox>
+  );
+}
+
 function ConditionRow({
   condition,
   onChange,
   onRemove,
   options,
-  datalist,
 }: {
   condition: RuleCondition;
   onChange: (c: RuleCondition) => void;
   onRemove: () => void;
   options: FieldOptions | undefined;
-  datalist: string;
 }) {
   const i18n = useI18n();
   const { t } = i18n;
@@ -101,14 +161,7 @@ function ConditionRow({
   const valueLabel = `${condition.field || t("stg.field")} · ${t(`stg.ops.${op}`)} · ${t("stg.value")}`;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <input
-        className={cx(FIELD, "w-[220px] font-mono")}
-        list={datalist}
-        value={condition.field}
-        placeholder={t("stg.field")}
-        aria-label={t("stg.field")}
-        onChange={(e) => onChange({ ...condition, field: e.target.value })}
-      />
+      <FieldPicker value={condition.field} options={options} onChange={(field) => onChange({ ...condition, field })} />
       <select
         className={cx(FIELD, "w-[120px]")}
         aria-label={t("stg.op")}
@@ -169,7 +222,7 @@ function ConditionRow({
   );
 }
 
-function GroupEditor({ group, onChange, onRemove, depth, options, datalist }: { group: RuleGroup; onChange: (g: RuleGroup) => void; onRemove?: () => void; depth: number; options: FieldOptions | undefined; datalist: string }) {
+function GroupEditor({ group, onChange, onRemove, depth, options }: { group: RuleGroup; onChange: (g: RuleGroup) => void; onRemove?: () => void; depth: number; options: FieldOptions | undefined }) {
   const { t } = useI18n();
   const update = (index: number, item: RuleCondition | RuleGroup | null) => {
     const items = [...group.items];
@@ -201,9 +254,9 @@ function GroupEditor({ group, onChange, onRemove, depth, options, datalist }: { 
       <div className="flex flex-col gap-1.5 border-s-2 border-separator-border ps-3">
         {group.items.map((item, i) =>
           isGroup(item) ? (
-            <GroupEditor key={i} group={item} depth={depth + 1} options={options} datalist={datalist} onChange={(g) => update(i, g)} onRemove={() => update(i, null)} />
+            <GroupEditor key={i} group={item} depth={depth + 1} options={options} onChange={(g) => update(i, g)} onRemove={() => update(i, null)} />
           ) : (
-            <ConditionRow key={i} condition={item} options={options} datalist={datalist} onChange={(c) => update(i, c)} onRemove={() => update(i, null)} />
+            <ConditionRow key={i} condition={item} options={options} onChange={(c) => update(i, c)} onRemove={() => update(i, null)} />
           ),
         )}
       </div>
@@ -267,7 +320,6 @@ export function RulesView({ definition }: { definition: StrategyDefinition }) {
 
 export function RulesEditor({ definition, onChange, options }: { definition: StrategyDefinition; onChange: (d: StrategyDefinition) => void; options: FieldOptions | undefined }) {
   const { t } = useI18n();
-  const datalist = useId();
   const setRule = (index: number, rule: RuleSpec | null) => {
     const rules = [...definition.rules];
     if (rule === null) rules.splice(index, 1);
@@ -287,11 +339,6 @@ export function RulesEditor({ definition, onChange, options }: { definition: Str
   };
   return (
     <div className="flex flex-col gap-3">
-      <datalist id={datalist}>
-        {(options?.fields ?? []).map((f) => (
-          <option key={f.name} value={f.name}>{f.label ?? ""}</option>
-        ))}
-      </datalist>
       {definition.rules.map((rule, index) => (
         <div key={index} className={cx("flex flex-col gap-3 rounded-xl bg-background-primary-default p-3 shadow-card", !rule.enabled && "opacity-70")}>
           <div className="flex flex-wrap items-center gap-2">
@@ -321,7 +368,7 @@ export function RulesEditor({ definition, onChange, options }: { definition: Str
               </span>
             </span>
           </div>
-          <GroupEditor group={rule.when} depth={0} options={options} datalist={datalist} onChange={(when) => setRule(index, { ...rule, when })} />
+          <GroupEditor group={rule.when} depth={0} options={options} onChange={(when) => setRule(index, { ...rule, when })} />
         </div>
       ))}
       <div className="flex flex-wrap items-center justify-between gap-3">

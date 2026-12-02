@@ -10,11 +10,11 @@ import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";
 import { Pagination } from "@/components/base/pagination/pagination";
 import { Textarea } from "@/components/base/textarea/textarea";
+import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
-import { Notice } from "@/components/kivi/notice";
 import { Panel } from "@/components/kivi/panel";
 import { ErrorState, PageSkeleton, Skeleton } from "@/components/kivi/states";
 import { api, errorMessage } from "@/lib/api";
@@ -86,7 +86,6 @@ export default function ListPage() {
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const list = useQuery({ queryKey: ["risk-lists", id], queryFn: ({ signal }) => api<RiskList>(`/risk-lists/${id}`, { signal }) });
   const params = new URLSearchParams({ page: String(page), size: String(SIZE) });
   if (search.trim()) params.set("q", search.trim());
@@ -98,7 +97,7 @@ export default function ListPage() {
   const [removing, setRemoving] = useState<ListItem | null>(null);
 
   if (list.error) return <ErrorState error={list.error} onRetry={() => list.refetch()} />;
-  if (!list.data || !me.data) return <PageSkeleton />;
+  if (!list.data || !me.data) return <PageSkeleton variant="detail" />;
   const l = list.data;
   const canDelete = me.data.role === "admin" || l.owner?.id === me.data.id;
   const now = Date.now();
@@ -212,7 +211,7 @@ export default function ListPage() {
         </div>
       </Panel>
 
-      <AddItemsModal list={l} isOpen={adding} onClose={() => setAdding(false)} onDone={setNotice} />
+      <AddItemsModal list={l} isOpen={adding} onClose={() => setAdding(false)} onDone={(text) => toast.success(text)} />
       <ConfirmDelete
         isOpen={deleting}
         onClose={() => setDeleting(false)}
@@ -238,7 +237,6 @@ export default function ListPage() {
           setRemoving(null);
         }}
       />
-      <Notice text={notice} onDone={() => setNotice(null)} />
     </>
   );
 }

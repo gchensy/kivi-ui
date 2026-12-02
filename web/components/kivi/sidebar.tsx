@@ -26,10 +26,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Co
 
 import { ThemeToggle } from "@/components/application/theme/theme-toggle";
 import { Avatar } from "@/components/base/avatar/avatar";
-import { Badge } from "@/components/base/badges/badge";
+import { Counter } from "@/components/base/badges/counter";
 import { CloseButton } from "@/components/base/buttons/close-button";
 import { Dropdown, DropdownDivider, DropdownItem, DropdownPopover, DropdownTrigger } from "@/components/base/dropdown/dropdown";
 import { Kbd } from "@/components/base/kbd/kbd";
+import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { initials } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
 import { useSignOut } from "@/lib/queries";
@@ -138,7 +139,7 @@ function NavLink({ entry, collapsed, active, onNavigate }: { entry: NavEntry; co
       {!collapsed && entry.soon && (
         <span className="rounded-md bg-background-tertiary-default px-1.5 py-px text-caption-2-medium text-text-tertiary">{t("common.soon")}</span>
       )}
-      {!collapsed && entry.badge !== undefined && <Badge color={active ? "primary" : "neutral"}>{entry.badge}</Badge>}
+      {!collapsed && entry.badge !== undefined && <Counter color={active ? "primary" : "neutral"}>{entry.badge}</Counter>}
     </>
   );
   const className = cx(
@@ -213,6 +214,7 @@ export function Sidebar({
   activeAlerts,
   mobile = false,
   onClose,
+  onSearchAll,
   className,
 }: {
   user: User;
@@ -220,12 +222,15 @@ export function Sidebar({
   activeAlerts?: number;
   mobile?: boolean;
   onClose?: () => void;
+  /** Hands the quick search's text to the ⌘K palette, which searches records as well as pages. */
+  onSearchAll?: (query: string) => void;
   className?: string;
 }) {
   const { t } = useI18n();
   const router = useRouter();
   const pathname = usePathname() ?? "/";
   const isMac = useIsMac();
+  const fade = useScrollFade();
   const [collapsedState, setCollapsed] = useState(false);
   const collapsed = mobile ? false : collapsedState;
   const [searchActive, setSearchActive] = useState(false);
@@ -292,113 +297,136 @@ export function Sidebar({
         className,
       )}
     >
-      {/* The nav scrolls on short windows; it ends at the controls below and fades out instead of being cut mid-line. */}
-      <div className="-mx-2 -mt-2 flex min-h-0 w-[calc(100%+16px)] flex-col gap-4 overflow-y-auto px-2 pt-2 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)] [scrollbar-width:none]">
-        <div className={cx("flex items-center", collapsed ? "flex-col-reverse gap-3" : "justify-between gap-2")}>
-          <Link href="/" className="flex min-w-0 items-center gap-2.5 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring">
-            <KiviMark className={collapsed ? "size-9" : undefined} />
-            {!collapsed && (
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-headline-semibold text-text-primary">{t("common.appName")}</span>
-                <span className="truncate text-caption-1-regular text-text-tertiary">{t("common.engine")}</span>
-              </span>
+      {/* The nav scrolls on short windows; it ends at the controls below and fades out instead of being cut mid-line,
+          and once scrolled, what passes under the top edge softens (BoardUI's ScrollFade). */}
+      <div className="relative -mx-2 -mt-2 flex min-h-0 w-[calc(100%+16px)] flex-col">
+        <div
+          onScroll={fade.onScroll}
+          className="flex min-h-0 flex-col gap-4 overflow-y-auto px-2 pt-2 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)] [scrollbar-width:none]"
+        >
+          <div className={cx("flex items-center", collapsed ? "flex-col-reverse gap-3" : "justify-between gap-2")}>
+            <Link href="/" className="flex min-w-0 items-center gap-2.5 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring">
+              <KiviMark className={collapsed ? "size-9" : undefined} />
+              {!collapsed && (
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate text-headline-semibold text-text-primary">{t("common.appName")}</span>
+                  <span className="truncate text-caption-1-regular text-text-tertiary">{t("common.engine")}</span>
+                </span>
+              )}
+            </Link>
+            {mobile ? (
+              <button type="button" aria-label={t("nav.closeNav")} onClick={onClose} className="cursor-pointer text-foreground-icon-secondary">
+                <RiCloseLine className="size-5" aria-hidden />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
+                aria-expanded={!collapsed}
+                onClick={() => {
+                  if (!collapsedState) deactivateSearch(false);
+                  setCollapsed(!collapsedState);
+                }}
+                className={cx("cursor-pointer text-foreground-icon-secondary", collapsed && "flex w-9 justify-center")}
+              >
+                <RiSideBarFill className={cx("size-5", collapsed ? "" : "-scale-x-100")} aria-hidden />
+              </button>
             )}
-          </Link>
-          {mobile ? (
-            <button type="button" aria-label={t("nav.closeNav")} onClick={onClose} className="cursor-pointer text-foreground-icon-secondary">
-              <RiCloseLine className="size-5" aria-hidden />
-            </button>
+          </div>
+
+          {searchActive && !collapsed ? (
+            <div
+              ref={fieldRef}
+              className="flex w-full items-center gap-2 rounded-full bg-background-tertiary-default py-2 ps-2 pe-2.5 ring-2 ring-border-button-active ring-inset"
+            >
+              <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+              <input
+                ref={inputRef}
+                // Focused as it mounts, so keys typed right after ⌘L are not lost.
+                autoFocus
+                type="search"
+                aria-label={t("nav.searchLabel")}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  // Enter and Escape belong to the IME while it is composing pinyin.
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    deactivateSearch(true);
+                  } else if (event.key === "Enter" && firstMatch) {
+                    event.preventDefault();
+                    router.push(firstMatch.href);
+                    deactivateSearch(false);
+                    onClose?.();
+                  }
+                }}
+                placeholder={t("nav.searchPlaceholder")}
+                className="min-w-0 flex-1 bg-transparent text-body-medium text-text-primary outline-none placeholder:text-text-tertiary [&::-webkit-search-cancel-button]:hidden"
+              />
+              <CloseButton size="2xs" aria-label={t("nav.clearSearch")} onClick={() => deactivateSearch(true)} className="bg-background-tertiary-hover" />
+            </div>
           ) : (
             <button
+              ref={triggerRef}
               type="button"
-              aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
-              aria-expanded={!collapsed}
-              onClick={() => {
-                if (!collapsedState) deactivateSearch(false);
-                setCollapsed(!collapsedState);
-              }}
-              className={cx("cursor-pointer text-foreground-icon-secondary", collapsed && "flex w-9 justify-center")}
+              aria-label={t("nav.quickSearch")}
+              aria-keyshortcuts={mobile ? undefined : isMac ? "Meta+L" : "Control+L"}
+              title={collapsed ? t("nav.quickSearch") : undefined}
+              onClick={activateSearch}
+              className={cx(
+                "flex cursor-pointer items-center gap-2 rounded-full bg-background-tertiary-default p-2 outline-none hover:bg-background-tertiary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                "transition-[width,background-color] duration-300",
+                collapsed ? "w-9" : "w-full",
+              )}
             >
-              <RiSideBarFill className={cx("size-5", collapsed ? "" : "-scale-x-100")} aria-hidden />
+              <span className={cx("flex min-w-0 items-center gap-2", !collapsed && "flex-1")}>
+                <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+                <span
+                  className={cx(
+                    "overflow-hidden text-body-medium whitespace-nowrap text-text-secondary transition-[max-width,opacity] duration-300",
+                    collapsed ? "max-w-0 opacity-0" : "max-w-[160px] opacity-100",
+                  )}
+                >
+                  {t("nav.quickSearch")}
+                </span>
+              </span>
+              {!collapsed && !mobile && <Kbd aria-hidden>{isMac ? "⌘L" : "Ctrl L"}</Kbd>}
             </button>
           )}
-        </div>
 
-        {searchActive && !collapsed ? (
-          <div
-            ref={fieldRef}
-            className="flex w-full items-center gap-2 rounded-full bg-background-tertiary-default py-2 ps-2 pe-2.5 ring-2 ring-border-button-active ring-inset"
-          >
-            <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
-            <input
-              ref={inputRef}
-              // Focused as it mounts, so keys typed right after ⌘L are not lost.
-              autoFocus
-              type="search"
-              aria-label={t("nav.searchLabel")}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                // Enter and Escape belong to the IME while it is composing pinyin.
-                if (event.nativeEvent.isComposing) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  deactivateSearch(true);
-                } else if (event.key === "Enter" && firstMatch) {
-                  event.preventDefault();
-                  router.push(firstMatch.href);
+          <nav className="flex flex-col gap-4">
+            {groups.length === 0 && <p className="px-2 py-1 text-body-regular text-text-tertiary">{t("nav.noResults")}</p>}
+            {groups.map((group) => (
+              <div key={group.key || "home"} className="flex flex-col gap-1">
+                {group.key && !collapsed && (
+                  <span className="px-2 pb-0.5 text-caption-1-medium text-text-tertiary">{t(`nav.${group.key}`)}</span>
+                )}
+                {group.key && collapsed && <span className="mx-auto mb-1 h-px w-6 bg-separator-border" aria-hidden />}
+                {group.items.map((entry) => (
+                  <NavLink key={entry.key} entry={entry} collapsed={collapsed} active={!entry.soon && isActive(pathname, entry.href)} onNavigate={onClose} />
+                ))}
+              </div>
+            ))}
+            {needle && onSearchAll && (
+              <button
+                type="button"
+                onClick={() => {
+                  const text = query.trim();
                   deactivateSearch(false);
                   onClose?.();
-                }
-              }}
-              placeholder={t("nav.searchPlaceholder")}
-              className="min-w-0 flex-1 bg-transparent text-body-medium text-text-primary outline-none placeholder:text-text-tertiary [&::-webkit-search-cancel-button]:hidden"
-            />
-            <CloseButton size="2xs" aria-label={t("nav.clearSearch")} onClick={() => deactivateSearch(true)} className="bg-background-tertiary-hover" />
-          </div>
-        ) : (
-          <button
-            ref={triggerRef}
-            type="button"
-            aria-label={t("nav.quickSearch")}
-            aria-keyshortcuts={mobile ? undefined : isMac ? "Meta+L" : "Control+L"}
-            title={collapsed ? t("nav.quickSearch") : undefined}
-            onClick={activateSearch}
-            className={cx(
-              "flex cursor-pointer items-center gap-2 rounded-full bg-background-tertiary-default p-2 outline-none hover:bg-background-tertiary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-              "transition-[width,background-color] duration-300",
-              collapsed ? "w-9" : "w-full",
-            )}
-          >
-            <span className={cx("flex min-w-0 items-center gap-2", !collapsed && "flex-1")}>
-              <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
-              <span
-                className={cx(
-                  "overflow-hidden text-body-medium whitespace-nowrap text-text-secondary transition-[max-width,opacity] duration-300",
-                  collapsed ? "max-w-0 opacity-0" : "max-w-[160px] opacity-100",
-                )}
+                  onSearchAll(text);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-2lg p-2 text-start outline-none hover:bg-background-secondary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring"
               >
-                {t("nav.quickSearch")}
-              </span>
-            </span>
-            {!collapsed && !mobile && <Kbd aria-hidden>{isMac ? "⌘L" : "Ctrl L"}</Kbd>}
-          </button>
-        )}
-
-        <nav className="flex flex-col gap-4">
-          {groups.length === 0 && <p className="px-2 py-1 text-body-regular text-text-tertiary">{t("nav.noResults")}</p>}
-          {groups.map((group) => (
-            <div key={group.key || "home"} className="flex flex-col gap-1">
-              {group.key && !collapsed && (
-                <span className="px-2 pb-0.5 text-caption-1-medium text-text-tertiary">{t(`nav.${group.key}`)}</span>
-              )}
-              {group.key && collapsed && <span className="mx-auto mb-1 h-px w-6 bg-separator-border" aria-hidden />}
-              {group.items.map((entry) => (
-                <NavLink key={entry.key} entry={entry} collapsed={collapsed} active={!entry.soon && isActive(pathname, entry.href)} onNavigate={onClose} />
-              ))}
-            </div>
-          ))}
-        </nav>
+                <RiSearchLine className="size-5 shrink-0 text-foreground-icon-secondary" aria-hidden />
+                <span className="min-w-0 flex-1 truncate text-body-medium text-text-secondary">{t("palette.searchAll")}</span>
+                {!mobile && <Kbd aria-hidden>{isMac ? "⌘K" : "Ctrl K"}</Kbd>}
+              </button>
+            )}
+          </nav>
+        </div>
+        <ScrollFade progress={fade.progress} surfaceClassName="from-background-secondary-default" />
       </div>
 
       <div className="flex shrink-0 flex-col gap-3 pt-3">

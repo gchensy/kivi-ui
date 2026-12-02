@@ -36,7 +36,7 @@ export default function StrategyPage() {
     },
   });
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
-  if (!query.data || !me.data) return <PageSkeleton />;
+  if (!query.data || !me.data) return <PageSkeleton variant="detail" />;
   const strategy = query.data;
   const canDelete = (me.data.role === "admin" || strategy.owner?.id === me.data.id) && !strategy.online;
 

@@ -1,17 +1,20 @@
 "use client";
 
-import { RiMenuLine } from "@remixicon/react";
+import { RiMenuLine, RiSearchLine } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcrumb";
 import { IconButton } from "@/components/base/buttons/icon-button";
+import { Toaster } from "@/components/base/toast/toast";
 import { api, ApiError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/provider";
 import { useAlertCounts, useMe } from "@/lib/queries";
 import type { UserPage } from "@/lib/types";
 
+import { KiviCommandPalette } from "./command-palette";
+import { InboxBell } from "./inbox";
 import { KiviMark } from "./logo";
 import { navEntryFor, Sidebar } from "./sidebar";
 
@@ -22,6 +25,8 @@ export function AppFrame({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const me = useMe();
   const [navOpen, setNavOpen] = useState(false);
+  const [palette, setPalette] = useState({ open: false, query: "" });
+  const openPalette = (query = "") => setPalette({ open: true, query });
   const isAdmin = me.data?.role === "admin";
   const pending = useQuery({
     queryKey: ["users", "pending-count"],
@@ -49,12 +54,20 @@ export function AppFrame({ children }: { children: ReactNode }) {
   const activeAlerts = alertCounts.data ? alertCounts.data.open + alertCounts.data.acknowledged : undefined;
   return (
     <div className="relative flex h-dvh w-full gap-4 overflow-hidden bg-background-full p-3">
-      <Sidebar user={me.data} pendingUsers={pendingCount} activeAlerts={activeAlerts} className="hidden lg:flex" />
+      <Sidebar user={me.data} pendingUsers={pendingCount} activeAlerts={activeAlerts} onSearchAll={openPalette} className="hidden lg:flex" />
       {navOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <button type="button" aria-label={t("nav.closeNav")} onClick={() => setNavOpen(false)} className="absolute inset-0 cursor-pointer bg-black/40" />
           <div className="relative flex h-full p-3">
-            <Sidebar user={me.data} pendingUsers={pendingCount} activeAlerts={activeAlerts} mobile onClose={() => setNavOpen(false)} className="flex" />
+            <Sidebar
+              user={me.data}
+              pendingUsers={pendingCount}
+              activeAlerts={activeAlerts}
+              mobile
+              onClose={() => setNavOpen(false)}
+              onSearchAll={openPalette}
+              className="flex"
+            />
           </div>
         </div>
       )}
@@ -64,10 +77,19 @@ export function AppFrame({ children }: { children: ReactNode }) {
             <IconButton icon={RiMenuLine} size="medium" aria-label={t("nav.openNav")} onClick={() => setNavOpen(true)} />
             <KiviMark className="size-7" />
             <span className="text-headline-semibold text-text-primary">{t("common.appName")}</span>
+            <IconButton icon={RiSearchLine} size="medium" aria-label={t("palette.open")} onClick={() => openPalette()} className="ms-auto" />
           </div>
           {children}
         </div>
       </main>
+      <KiviCommandPalette
+        user={me.data}
+        isOpen={palette.open}
+        onOpenChange={(open) => setPalette((current) => ({ open, query: open ? current.query : "" }))}
+        query={palette.query}
+        onQueryChange={(query) => setPalette((current) => ({ ...current, query }))}
+      />
+      <Toaster aria-label={t("common.toasts")} closeLabel={t("common.close")} />
     </div>
   );
 }
@@ -146,7 +168,10 @@ export function PageHeader({
           <h1 className="text-title-2-medium text-text-primary">{title}</h1>
           {subtitle && <p className="text-body-regular text-text-secondary">{subtitle}</p>}
         </div>
-        {actions && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <InboxBell />
+          {actions}
+        </div>
       </div>
     </header>
   );

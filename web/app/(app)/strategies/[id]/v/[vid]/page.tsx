@@ -397,25 +397,27 @@ function MiningPanel({
   const submit = () => {
     const numbers = [maxBins, minHitRate, minLift].map((text) => (text.trim() === "" ? Number.NaN : Number(text)));
     const [bins, hitRate, lift] = numbers;
-    if (!Number.isInteger(bins) || bins < 2 || bins > 20 || !(hitRate >= 0 && hitRate <= 100) || !(lift >= 0)) {
+    if (!Number.isInteger(bins) || bins < 2 || bins > 20 || !(hitRate >= 0 && hitRate <= 100) || !(lift >= 0 && lift <= 100)) {
       setInvalid(true);
       return;
     }
     setInvalid(false);
     run.mutate({ dataset_id: datasetId, method, max_bins: bins, min_hit_rate: hitRate / 100, min_lift: lift });
   };
+  /** Mining's own codes first, then the shared error messages. */
+  const explain = (error: ApiError) => {
+    const key = `stg.mineErrors.${error.code}`;
+    const text = t(key, { message: error.message });
+    return text !== key ? text : errorMessage(error, t);
+  };
   const failure = (() => {
     if (invalid) return t("stg.mineInvalid");
     if (!run.error) return null;
-    if (run.error instanceof ApiError) {
-      const key = `stg.mineErrors.${run.error.code}`;
-      const text = t(key, { message: run.error.message });
-      if (text !== key) return text;
-    }
-    return errorMessage(run.error, t);
+    return run.error instanceof ApiError ? explain(run.error) : errorMessage(run.error, t);
   })();
 
-  const inDraft = new Set(draft.rules.map((r) => canonical(r.when)));
+  // A candidate is in the draft when a reject or review rule has its condition; a pass rule doesn't count.
+  const inDraft = new Set(draft.rules.filter((r) => r.decision !== "pass").map((r) => canonical(r.when)));
   const candidates = result?.candidates ?? [];
   const open = candidates.filter((c) => !inDraft.has(canonical(c.rule.when)));
   const chosen = open.filter((c) => picked.has(c.key));
@@ -477,7 +479,7 @@ function MiningPanel({
           {result.baseline_error && (
             <p className="flex items-start gap-2 rounded-xl bg-status-yellow-background px-3 py-2 text-body-2-regular text-status-yellow-text">
               <RiErrorWarningLine className="mt-0.5 size-4 shrink-0" aria-hidden />
-              {t("stg.mineNoBaseline", { reason: errorMessage(new ApiError(422, result.baseline_error, result.baseline_error), t) })}
+              {t("stg.mineNoBaseline", { reason: explain(new ApiError(422, result.baseline_error, result.baseline_error)) })}
             </p>
           )}
           {result.missing_fields.length > 0 && (
@@ -486,7 +488,14 @@ function MiningPanel({
               {t("stg.missingFields", { fields: result.missing_fields.join(", ") })}
             </p>
           )}
-          {result.skipped.length > 0 && <p className="text-body-2-regular text-text-tertiary">{t("stg.mineSkipped", { columns: result.skipped.join(", ") })}</p>}
+          {(["one_class", "infinite"] as const).map((reason) => {
+            const fields = result.skipped.filter((s) => s.reason === reason).map((s) => s.field);
+            return fields.length > 0 ? (
+              <p key={reason} className="text-body-2-regular text-text-tertiary">
+                {t(`stg.mineSkipped.${reason}`, { columns: fields.join(", ") })}
+              </p>
+            ) : null;
+          })}
           <Panel
             title={t("stg.mineCandidates", { n: result.total })}
             description={t("stg.mineCandidatesDesc")}

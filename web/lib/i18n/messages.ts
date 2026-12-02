@@ -867,7 +867,7 @@ const zh = {
     mineMinLift: "最低提升度",
     mineRun: "开始挖掘",
     mineRunning: "挖掘中…",
-    mineInvalid: "参数无效：分箱 2–20，命中率 0–100%，提升度 ≥ 0",
+    mineInvalid: "参数无效：分箱 2–20，命中率 0–100%，提升度 0–100",
     mineEmpty: "选择数据集和参数，开始挖掘候选规则",
     mineDirty: "草稿有未保存的修改；增量效果按已保存的规则计算",
     mineNone: "没有满足条件的候选规则，可以降低最低提升度或最低命中率",
@@ -877,7 +877,10 @@ const zh = {
     mineApproval: "当前通过率",
     mineApprovedBad: "通过样本坏账率",
     mineNoBaseline: "当前规则无法在该数据集上运行（{reason}），只显示候选规则自身的表现",
-    mineSkipped: "以下字段在有标签的样本中缺少好或坏样本，已跳过：{columns}",
+    mineSkipped: {
+      one_class: "以下字段在有标签的样本中缺少好或坏样本，已跳过：{columns}",
+      infinite: "以下字段含无穷大值，已跳过：{columns}",
+    },
     mineCandidates: "候选规则 · {n}",
     mineTruncated: "共 {total} 条，显示提升度最高的 {n} 条",
     mineCandidatesDesc: "按提升度排序。新增拦截：当前规则放行、这条规则会拦下的样本。阈值在同一份样本上拟合，结果偏乐观，请在跨时间样本上回测确认",
@@ -895,8 +898,9 @@ const zh = {
     mineAdded: "已加入 {n} 条规则，保存后生效",
     mineErrors: {
       column_not_numeric: "只能搜索数值型特征字段",
-      no_numeric_columns: "没有可搜索的数值字段：字段需要在有标签的样本中同时包含好坏样本",
+      no_numeric_columns: "没有可搜索的数值字段：字段需要是有限的数值，并在有标签的样本中同时包含好坏样本",
       mining_failed: "挖掘失败：{message}",
+      list_unavailable: "名单暂时无法读取",
     },
   },
   lst: {
@@ -1973,7 +1977,7 @@ const en: Messages = {
     mineMinLift: "Min lift",
     mineRun: "Mine rules",
     mineRunning: "Mining…",
-    mineInvalid: "Invalid settings: 2–20 bins, a hit rate of 0–100% and a lift of at least 0",
+    mineInvalid: "Invalid settings: 2–20 bins, a hit rate of 0–100% and a lift of 0–100",
     mineEmpty: "Pick a dataset and settings to mine candidate rules",
     mineDirty: "The draft has unsaved changes; new hits are measured against the saved rules",
     mineNone: "No rule qualifies. Try a lower minimum lift or hit rate",
@@ -1983,7 +1987,10 @@ const en: Messages = {
     mineApproval: "Approval rate now",
     mineApprovedBad: "Bad rate of approved",
     mineNoBaseline: "The current rules can't run on this dataset ({reason}), so only each candidate's own figures are shown",
-    mineSkipped: "Skipped, as their labelled rows lack goods or bads: {columns}",
+    mineSkipped: {
+      one_class: "Skipped, as their labelled rows lack goods or bads: {columns}",
+      infinite: "Skipped, as they hold infinite values: {columns}",
+    },
     mineCandidates: "Candidates · {n}",
     mineTruncated: "{n} of {total}, highest lift first",
     mineCandidatesDesc: "Sorted by lift. New hits: rows the current rules approve that this rule would stop. Thresholds are fit on the same rows, so the figures are optimistic: backtest on an out-of-time sample before relying on them",
@@ -2001,8 +2008,9 @@ const en: Messages = {
     mineAdded: "Added {n} rules. Save to keep them",
     mineErrors: {
       column_not_numeric: "Only numeric feature columns can be searched",
-      no_numeric_columns: "No numeric field to search: a field needs both goods and bads among its labelled rows",
+      no_numeric_columns: "No numeric field to search: a field needs finite values and both goods and bads among its labelled rows",
       mining_failed: "Mining failed: {message}",
+      list_unavailable: "Watchlists can't be read right now",
     },
   },
   lst: {

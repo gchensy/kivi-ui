@@ -27,10 +27,35 @@ class MiningError(ValueError):
 
 
 def format_threshold(value: float) -> str:
-    """7.0 -> "7", 0.842 -> "0.842", 1e6 -> "1000000": no exponent, at most six decimals."""
+    """7.0 -> "7", 0.842 -> "0.842", 1e6 -> "1000000", -1e-7 -> "-0.0000001".
+
+    No exponent, and six significant digits, so a tiny threshold is never shown as "-0".
+    """
     if float(value).is_integer():
         return str(int(value))
-    return np.format_float_positional(float(value), precision=6, trim="-")
+    return np.format_float_positional(float(value), precision=6, unique=True, fractional=False, trim="-")
+
+
+def rule_fields(columns: list[tuple[str, str]]) -> dict[str, str]:
+    """The field each column goes by in a rule, from (SQL name, header) pairs: the header.
+
+    A sanitized name like ``c1`` is positional, so a rule on it would read another column of
+    another dataset, and a request never sends it. The header is what the decision API receives
+    and what backtests alias. The SQL name stays when the header cannot be a field on its own:
+    it is another column's SQL name, has surrounding spaces, is too long or reads as a model output.
+    """
+    sql_names = {name for name, _ in columns}
+    fields = {}
+    for name, header in columns:
+        usable = (
+            bool(header)
+            and header == header.strip()
+            and len(header) <= 128
+            and header not in sql_names - {name}
+            and not header.lower().startswith("model:")
+        )
+        fields[name] = header if usable else name
+    return fields
 
 
 def reason_code(field: str, op: str) -> str:
@@ -66,15 +91,22 @@ def candidate_rule(
     }
 
 
-def searchable(frame: pd.DataFrame, y: pd.Series, columns: list[str]) -> tuple[list[str], list[str]]:
-    """Columns that kivi can fit (finite values with both classes among labelled rows), and the rest."""
+def searchable(
+    frame: pd.DataFrame, y: pd.Series, columns: list[str]
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Columns that kivi can fit, and the others with the reason.
+
+    kivi refuses infinite values in any row, labelled or not, so such a column is ``infinite``;
+    one whose labelled rows lack goods or bads is ``one_class``.
+    """
     known = y.notna()
     kept, skipped = [], []
     for column in columns:
         x = pd.to_numeric(frame[column], errors="coerce")
-        rows = known & x.notna()
-        if np.isinf(x[rows]).any() or y[rows].nunique() < 2:
-            skipped.append(column)
+        if np.isinf(x).any():
+            skipped.append((column, "infinite"))
+        elif y[known & x.notna()].nunique() < 2:
+            skipped.append((column, "one_class"))
         else:
             kept.append(column)
     return kept, skipped
@@ -95,21 +127,25 @@ def mine(
     min_hit_rate: float = 0.01,
     min_lift: float = 2.0,
     labels: dict[str, tuple[str | None, str | None]] | None = None,
+    fields: dict[str, str] | None = None,
     existing: Evaluation | None = None,
     terminal: set[str] | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Candidates sorted by lift, each with its rule and, given `existing`, its effect on the version.
 
-    `existing` is the version evaluated on the same rows. Rows it rejects or reviews are already
-    covered, and rows a terminal rule passed (a whitelist) cannot be changed by a new rule, so a
-    candidate's ``new_hits`` are its hits among the rows the version passes today.
+    `columns` are searched by name; `fields` maps each to the field its rules read (see
+    `rule_fields`), and `labels` to its display names. `existing` is the version evaluated on the
+    same rows. Rows it rejects or reviews are already covered, and rows a terminal rule passed
+    (a whitelist) cannot be changed by a new rule, so a candidate's ``new_hits`` are its hits
+    among the rows the version passes today. Only the first `limit` candidates are measured
+    and returned; ``total`` counts them all.
     """
-    labels = labels or {}
-    kept, skipped = searchable(frame, y, columns)
+    labels, fields = labels or {}, fields or {}
+    kept, dropped = searchable(frame, y, columns)
+    skipped = [{"column": c, "field": fields.get(c, c), "reason": reason} for c, reason in dropped]
     if not kept:
-        raise MiningError(
-            "no_numeric_columns", "No numeric column with both outcomes to search", skipped=skipped
-        )
+        raise MiningError("no_numeric_columns", "No numeric column that kivi can search", skipped=skipped)
     numbers = frame[kept].apply(pd.to_numeric, errors="coerce")
     try:
         table = rule_candidates(
@@ -117,6 +153,9 @@ def mine(
         )
     except ValueError as exc:
         raise MiningError("mining_failed", str(exc)) from exc
+    total = len(table)
+    if limit is not None:
+        table = table.iloc[:limit]
 
     hits = apply_rules(numbers, table) if len(table) else pd.DataFrame(index=frame.index)
     baseline = None
@@ -134,11 +173,13 @@ def mine(
 
     candidates = []
     for key, row in table.iterrows():
-        field, operator, threshold = row["variable"], row["operator"], float(row["threshold"])
-        label, label_en = labels.get(field, (None, None))
+        column, operator, threshold = row["variable"], row["operator"], float(row["threshold"])
+        field = fields.get(column, column)
+        label, label_en = labels.get(column, (None, None))
         hit = hits[key].to_numpy()
         item: dict[str, Any] = {
             "key": str(key),
+            "column": column,
             "field": field,
             "label": label,
             "label_en": label_en,
@@ -190,4 +231,5 @@ def mine(
         "bad_rate": _number(y[known].mean()) if known.any() else None,
         "baseline": baseline,
         "candidates": candidates,
+        "total": total,
     }

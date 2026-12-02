@@ -27,7 +27,7 @@ from ..models import (
 from ..rules import runtime
 from ..rules.dsl import Definition, list_fields, references
 from ..rules.engine import RuleError, evaluate, summarise, swap
-from ..rules.mining import MiningError, mine
+from ..rules.mining import MiningError, mine, rule_fields
 from ..strategy_schemas import (
     BacktestIn,
     EvaluateIn,
@@ -417,6 +417,7 @@ def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> M
     Read-only, like the console: the candidates are suggestions until they are added to a draft.
     By default every numeric feature column is searched except identifiers that the version
     checks against a watchlist (a phone number is numeric but has no risky threshold).
+    Columns are named by their SQL name here; the mined rules read the header instead.
     """
     version = get_version(db, version_id)
     dataset = get_dataset(db, body.dataset_id)
@@ -449,13 +450,20 @@ def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> M
         existing = evaluate(definition, frame, runtime.context_for(db, definition))
     except RuleError as exc:
         baseline_error = exc.code
-    labels: dict[str, tuple[str | None, str | None]] = {
-        c.column_name: (c.name, None) for c in dataset.columns
+    searched = [c for c in dataset.columns if c.column_name in columns]
+    labels: dict[str, tuple[str | None, str | None]] = {c.column_name: (c.name, None) for c in searched}
+    # An indicator named like the column (its header first) gives the names in both languages.
+    indicators = {
+        code: (name, name_en)
+        for code, name, name_en in db.execute(
+            select(Indicator.code, Indicator.name, Indicator.name_en).where(
+                Indicator.code.in_({c.name for c in searched} | {c.column_name for c in searched})
+            )
+        )
     }
-    for code, name, name_en in db.execute(
-        select(Indicator.code, Indicator.name, Indicator.name_en).where(Indicator.code.in_(columns))
-    ):
-        labels[code] = (name, name_en)
+    for c in searched:
+        if found := indicators.get(c.name) or indicators.get(c.column_name):
+            labels[c.column_name] = found
     try:
         result = mine(
             frame,
@@ -466,12 +474,13 @@ def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> M
             min_hit_rate=body.min_hit_rate,
             min_lift=body.min_lift,
             labels=labels,
+            fields=rule_fields([(c.column_name, c.name) for c in dataset.columns]),
             existing=existing,
             terminal={r.code for r in definition.rules if r.terminal},
+            limit=MAX_CANDIDATES,
         )
     except MiningError as exc:
         raise ApiError(400, exc.code, str(exc), exc.detail or None) from exc
-    total = len(result["candidates"])
     return MineOut(
         dataset={"id": str(dataset.id), "name": dataset.name},
         method=body.method,
@@ -480,9 +489,8 @@ def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> M
         min_lift=body.min_lift,
         baseline_error=baseline_error,
         missing_fields=existing.missing_fields if existing is not None else [],
-        total=total,
         seconds=round(time.perf_counter() - started, 3),
-        **(result | {"candidates": result["candidates"][:MAX_CANDIDATES]}),
+        **result,
     )
 
 

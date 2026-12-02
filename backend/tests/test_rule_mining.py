@@ -8,19 +8,52 @@ from kivi.rules import rule_candidates
 from test_strategies import API, MISSING, Sessions, add_items, cond, first_draft, new_list, put, rule
 
 from kivi_ui.models import Role
+from kivi_ui.rules import mining
 from kivi_ui.rules.dsl import Definition, RuleSpec
 from kivi_ui.rules.engine import Context, evaluate
-from kivi_ui.rules.mining import candidate_rule, format_threshold, reason_code
+from kivi_ui.rules.mining import candidate_rule, format_threshold, reason_code, rule_fields
 
 # ---- Conversion ---------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("value", "text"),
-    [(7.0, "7"), (0.842, "0.842"), (1e6, "1000000"), (-2.5, "-2.5"), (1 / 3, "0.333333"), (0.0, "0")],
+    [
+        (7.0, "7"),
+        (0.842, "0.842"),
+        (1e6, "1000000"),
+        (-2.5, "-2.5"),
+        (1 / 3, "0.333333"),
+        (0.0, "0"),
+        (1234.56789, "1234.57"),
+        (-1e-7, "-0.0000001"),  # six significant digits, never "-0"
+    ],
 )
 def test_thresholds_are_shown_without_exponents_or_trailing_zeros(value, text):
     assert format_threshold(value) == text
+
+
+def test_rules_read_the_header_unless_it_cannot_be_a_field():
+    fields = rule_fields(
+        [
+            ("c1", "年龄"),  # a positional SQL name: the header is what requests send
+            ("age", "age"),
+            ("a_b", "a b"),
+            ("a_b_2", "a_b"),  # the header is another column's SQL name
+            ("x", " x"),
+            ("m", "model:X.score"),
+            ("long", "L" * 200),
+        ]
+    )
+    assert fields == {
+        "c1": "年龄",
+        "age": "age",
+        "a_b": "a b",
+        "a_b_2": "a_b_2",
+        "x": "x",
+        "m": "m",
+        "long": "long",
+    }
 
 
 def test_reason_codes_name_the_field_and_the_risky_side():
@@ -126,7 +159,9 @@ def test_mining_finds_kivi_candidates_and_measures_them_against_the_version(user
     assert out["total"] == len(candidates) == len(expected) > 0
     assert [c["key"] for c in candidates] == list(expected.index)
     for c, (_, row) in zip(candidates, expected.iterrows(), strict=True):
-        assert (c["field"], c["operator"], c["threshold"]) == (row.variable, row.operator, row.threshold)
+        assert (c["column"], c["operator"], c["threshold"]) == (row.variable, row.operator, row.threshold)
+        # The rule reads the header: 年龄, not its positional SQL name.
+        assert c["field"] == ("年龄" if c["column"] == age else c["column"])
         assert (c["hits"], c["known"], c["bad"]) == (row.hits, row.known, row.event)
         assert c["bad_rate"] == pytest.approx(row.event_rate, abs=1e-6)
         assert c["lift"] == pytest.approx(row.lift, abs=1e-6)
@@ -136,8 +171,8 @@ def test_mining_finds_kivi_candidates_and_measures_them_against_the_version(user
         ]
     assert [c["lift"] for c in candidates] == sorted((c["lift"] for c in candidates), reverse=True)
     by_field = {c["field"]: c for c in candidates}
-    if age in by_field:
-        assert by_field[age]["label"] == "年龄" and by_field[age]["rule"]["name"].startswith("年龄 ")
+    assert "年龄" in by_field and age not in by_field
+    assert by_field["年龄"]["label"] == "年龄" and by_field["年龄"]["rule"]["name"].startswith("年龄 ")
 
     # Against R01 (income < 4000 rejects): new hits are those R01 lets through.
     baseline = out["baseline"]
@@ -145,7 +180,7 @@ def test_mining_finds_kivi_candidates_and_measures_them_against_the_version(user
     assert baseline["approval_rate"] == pytest.approx((~r01).mean(), abs=1e-6)
     assert baseline["approved_bad_rate"] == pytest.approx(frame.target[~r01].mean(), abs=1e-6)
     for c in candidates:
-        x = pd.to_numeric(frame["年龄" if c["field"] == age else c["field"]])
+        x = pd.to_numeric(frame[c["field"]])
         hit = (x > c["threshold"]) if c["operator"] == ">" else (x <= c["threshold"])
         new = hit & ~r01
         assert c["new_hits"] == new.sum(), c["key"]
@@ -188,7 +223,7 @@ def test_mining_options_columns_and_identifiers(users, whitelist):
     assert out["baseline"]["approval_rate"] == pytest.approx((~r01 | listed).mean(), abs=1e-6)
     assert out["candidates"]
     for c in out["candidates"]:
-        x = frame["年龄" if c["field"] == age else c["field"]]
+        x = frame[c["field"]]
         hit = (x > c["threshold"]) if c["operator"] == ">" else (x <= c["threshold"])
         assert c["new_hits"] == (hit & ~r01 & ~listed).sum(), c["key"]
         assert c["approval_rate_after"] == pytest.approx(((~r01 & ~hit) | listed).mean(), abs=1e-6)
@@ -252,6 +287,80 @@ def test_mining_without_a_baseline_and_its_errors(users):
     sparse["rare"] = np.where(sparse.target == 1, np.nan, 1.0)
     other = upload(users.ana, sparse.to_csv(index=False).encode(), name="sparse").json()
     out = mine(users.ana, v1, dataset_id=other["id"], min_lift=1.2).json()
-    assert out["skipped"] == ["rare"] and "rare" not in out["columns"]
+    rare = {"column": "rare", "field": "rare", "reason": "one_class"}
+    assert out["skipped"] == [rare] and "rare" not in out["columns"]
     alone = error({"dataset_id": other["id"], "columns": ["rare"]})
-    assert alone["code"] == "no_numeric_columns" and alone["detail"] == {"skipped": ["rare"]}
+    assert alone["code"] == "no_numeric_columns" and alone["detail"] == {"skipped": [rare]}
+
+
+def test_mined_rules_on_non_ascii_headers_read_the_same_field_on_another_dataset(users):
+    """Headers without ASCII letters get positional SQL names (c1, c2), which differ between
+    datasets; the mined rule must read 年龄 wherever it runs, and in a live request."""
+    frame = loan_frame(rows=600).rename(columns={"income": "月收入"})
+    a = upload(users.ana, frame[["年龄", "月收入", "target"]].to_csv(index=False).encode(), name="a").json()
+    other = loan_frame(rows=600, seed=11).rename(columns={"income": "月收入"})
+    b = upload(users.ana, other[["月收入", "年龄", "target"]].to_csv(index=False).encode(), name="b").json()
+    sql = {d["name"]: {c["name"]: c["column_name"] for c in d["columns"]} for d in (a, b)}
+    assert sql["a"]["年龄"] == sql["b"]["月收入"]  # the same SQL name, a different column
+
+    _, v1 = first_draft(users.ana)
+    out = mine(users.ana, v1, dataset_id=a["id"], min_lift=1.2).json()
+    candidates = out["candidates"]
+    assert {c["field"] for c in candidates} <= {"年龄", "月收入"} and any(
+        c["field"] == "年龄" for c in candidates
+    )
+    assert all(c["column"] == sql["a"][c["field"]] for c in candidates)
+
+    mined = [c["rule"] | {"code": f"M{i:02d}"} for i, c in enumerate(candidates)]
+    assert put(users.ana, v1, *mined).status_code == 200
+    for dataset, data in ((a, frame), (b, other)):
+        backtest = users.ana.post(
+            f"{API}/strategy-versions/{v1['id']}/backtest", json={"dataset_id": dataset["id"]}
+        )
+        summary = backtest.json()["backtest"]["summary"]
+        assert summary["missing_fields"] == []
+        hits = {r["code"]: r["hits"] for r in summary["rules"]}
+        for i, c in enumerate(candidates):
+            x = data[c["field"]]
+            assert (
+                hits[f"M{i:02d}"]
+                == ((x > c["threshold"]) if c["op"] == "gt" else (x <= c["threshold"])).sum()
+            )
+        if dataset is a:
+            assert [hits[f"M{i:02d}"] for i in range(len(candidates))] == [c["hits"] for c in candidates]
+
+    # A live request sends the header.
+    young = next(c for c in candidates if c["field"] == "年龄")
+    value = young["threshold"] + (1 if young["op"] == "gt" else 0)
+    console = users.ana.post(f"{API}/strategy-versions/{v1['id']}/evaluate", json={"data": {"年龄": value}})
+    assert console.json()["decision"] == "reject" and "年龄" not in console.json()["missing_fields"]
+
+
+def test_infinite_values_skip_the_column_even_in_unlabelled_rows():
+    rng = np.random.default_rng(5)
+    y = pd.Series((rng.random(400) < 0.2).astype(float))
+    y[::7] = np.nan  # unlabelled rows
+    frame = pd.DataFrame({"score": np.where(y == 1, rng.normal(1, 1, 400), rng.normal(0, 1, 400))})
+    frame["ratio"] = frame.score * 2
+    frame.loc[7, "ratio"] = np.inf  # in an unlabelled row only
+    assert np.isnan(y[7])
+    with pytest.raises(ValueError):  # kivi refuses the column as a whole
+        rule_candidates(frame[["ratio"]], y, columns=["ratio"])
+
+    out = mining.mine(frame, y, ["score", "ratio"], min_lift=1.2)
+    assert out["columns"] == ["score"]
+    assert out["skipped"] == [{"column": "ratio", "field": "ratio", "reason": "infinite"}]
+    assert out["candidates"] and {c["column"] for c in out["candidates"]} == {"score"}
+
+    with pytest.raises(mining.MiningError) as refused:
+        mining.mine(frame, y, ["ratio"])
+    assert refused.value.code == "no_numeric_columns"
+
+
+def test_only_the_returned_candidates_are_measured():
+    frame = loan_frame(rows=600)
+    y = frame.target.astype(float)
+    every = mining.mine(frame, y, ["income", "年龄"], min_lift=1.0)
+    assert every["total"] == len(every["candidates"]) >= 3
+    first = mining.mine(frame, y, ["income", "年龄"], min_lift=1.0, limit=2)
+    assert first["total"] == every["total"] and first["candidates"] == every["candidates"][:2]

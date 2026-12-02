@@ -88,9 +88,16 @@ class Overlap(BaseModel):
     hits: int
 
 
+class Skipped(BaseModel):
+    column: str
+    field: str
+    reason: Literal["infinite", "one_class"]
+
+
 class Candidate(BaseModel):
     key: str
-    field: str
+    column: str = Field(description="The searched column, by SQL name")
+    field: str = Field(description="The field the rule reads: the header, as requests send it")
     label: str | None
     label_en: str | None
     operator: Literal[">", "<="]
@@ -123,7 +130,7 @@ class MineOut(BaseModel):
     min_hit_rate: float
     min_lift: float
     columns: list[str]
-    skipped: list[str]
+    skipped: list[Skipped]
     rows: int
     known: int
     bad_rate: float | None

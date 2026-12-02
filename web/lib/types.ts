@@ -598,6 +598,9 @@ export type MinedRule = Omit<RuleSpec, "code">;
 
 export interface MinedCandidate {
   key: string;
+  /** The searched column, by SQL name. */
+  column: string;
+  /** The field the rule reads: the header, as requests send it. */
   field: string;
   label: string | null;
   label_en: string | null;
@@ -637,7 +640,7 @@ export interface MineResult {
   min_hit_rate: number;
   min_lift: number;
   columns: string[];
-  skipped: string[];
+  skipped: { column: string; field: string; reason: "infinite" | "one_class" }[];
   rows: number;
   known: number;
   bad_rate: number | null;

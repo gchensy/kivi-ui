@@ -20,6 +20,7 @@ from .routes import (
     models,
     monitors,
     overview,
+    reviews,
     strategies,
     users,
 )
@@ -78,6 +79,7 @@ def create_app() -> FastAPI:
         lists,
         decisions,
         monitors,
+        reviews,
     ):
         api.include_router(module.router)
 

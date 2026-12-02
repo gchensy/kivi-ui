@@ -8,6 +8,7 @@ IV and PSI come from kivi through :mod:`kivi_ui.analytics.binning`.
 """
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -108,8 +109,14 @@ def train(
     dates: pd.Series | None,
     candidates: list[Candidate],
     config: TrainConfig,
+    progress: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
-    """Develop a scorecard on labelled rows. `frame` holds the candidates' columns."""
+    """Develop a scorecard on labelled rows. `frame` holds the candidates' columns.
+
+    `progress`, when given, is called with the share of the work done at each
+    step boundary: binning ends at 0.6, selection at 0.88, evaluation at 0.96.
+    """
+    step = progress or (lambda _share: None)
     split, notes = split_rows(frame.index, dates, config)
     train_idx = split.index[split == "train"]
     y_train = y[train_idx]
@@ -164,6 +171,7 @@ def train(
         by_code[code].update(selected=False, reason=reason, value=_f(value))
         steps.append({"rule": reason, "feature": code, "value": _f(value)})
 
+    step(0.6)
     # 2. Information value floor, then the strongest `max_features`.
     keep = [code for code in fitted if (fitted[code][2]["iv"] or 0) >= config.iv_min]
     for code in fitted:
@@ -179,6 +187,7 @@ def train(
     x_all = pd.DataFrame(encoded)
     x_train = x_all.loc[train_idx]
 
+    step(0.7)
     # 3. Variance inflation: drop the most collinear variable until all are below the limit.
     while len(keep) > 1:
         vif = _vif(x_train[keep])
@@ -188,6 +197,7 @@ def train(
         keep.remove(worst)
         drop(worst, "vif", vif[worst])
 
+    step(0.8)
     # 4. Coefficient sign and significance, refitting after each removal.
     while True:
         if not keep:
@@ -207,6 +217,7 @@ def train(
             continue
         break
 
+    step(0.88)
     # 5. Scale and score every row.
     factor, offset = metrics.pdo_scale(config.base_score, config.base_odds, config.pdo)
     intercept = float(fit.params["const"])
@@ -214,6 +225,7 @@ def train(
     probability = pd.Series(1 / (1 + np.exp(-logit)), index=frame.index)
     score = pd.Series(metrics.to_score(probability.to_numpy(), factor, offset), index=frame.index)
 
+    step(0.92)
     # 6. Evaluate each split.
     present = [s for s in ("train", "test", "oot") if (split == s).any()]
     evaluation: dict[str, Any] = {}
@@ -237,6 +249,7 @@ def train(
     focus = "oot" if "oot" in present else "test" if "test" in present else "train"
     focus_idx = split.index[split == focus]
 
+    step(0.96)
     # 7. Scorecard points and per-variable diagnostics.
     final_vif = _vif(x_train[keep])
     base_points = offset - factor * intercept

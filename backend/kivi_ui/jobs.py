@@ -45,6 +45,17 @@ def enqueue(db: Session, kind: str, params: dict[str, Any], user: User | None) -
     return job
 
 
+def report_progress(job_id: uuid.UUID, share: float) -> None:
+    """Record how far a running job is, in a short transaction of its own.
+
+    The handler's session holds its work uncommitted until the job ends, so
+    progress written there would stay invisible to anyone polling the job.
+    """
+    with get_sessionmaker()() as db:
+        db.execute(update(Job).where(Job.id == job_id).values(progress=min(max(share, 0.0), 1.0)))
+        db.commit()
+
+
 def _claim(db: Session) -> Job | None:
     job_id = db.execute(
         text(

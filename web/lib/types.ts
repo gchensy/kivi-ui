@@ -593,6 +593,62 @@ export interface DecisionResult {
   trace?: TraceRule[];
 }
 
+/** A rule-language rule suggested by rule mining; the editor gives it a code on insert. */
+export type MinedRule = Omit<RuleSpec, "code">;
+
+export interface MinedCandidate {
+  key: string;
+  field: string;
+  label: string | null;
+  label_en: string | null;
+  operator: ">" | "<=";
+  op: "gt" | "le";
+  threshold: number;
+  hits: number;
+  hit_rate: number | null;
+  known: number;
+  bad: number;
+  bad_rate: number | null;
+  lift: number | null;
+  /** Hits among the rows the saved version passes today; null when the version cannot run. */
+  new_hits: number | null;
+  new_bad: number | null;
+  new_bad_rate: number | null;
+  approval_rate_after: number | null;
+  approved_bad_rate_after: number | null;
+  overlaps: { code: string; hits: number }[];
+  rule: MinedRule;
+}
+
+/** A type, not an interface, so it passes as a JSON request body. */
+export type MineParams = {
+  dataset_id: string;
+  method: "tree" | "ks";
+  max_bins: number;
+  min_hit_rate: number;
+  min_lift: number;
+  columns?: string[] | null;
+};
+
+export interface MineResult {
+  dataset: { id: string; name: string };
+  method: "tree" | "ks";
+  max_bins: number;
+  min_hit_rate: number;
+  min_lift: number;
+  columns: string[];
+  skipped: string[];
+  rows: number;
+  known: number;
+  bad_rate: number | null;
+  baseline: { approval_rate: number | null; approved_bad_rate: number | null } | null;
+  baseline_error: string | null;
+  missing_fields: string[];
+  candidates: MinedCandidate[];
+  total: number;
+  seconds: number;
+}
+
 export type ListKind = "black" | "white" | "gray";
 
 export interface RiskList {

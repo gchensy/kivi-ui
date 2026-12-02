@@ -25,13 +25,16 @@ from ..models import (
     StrategyVersion,
 )
 from ..rules import runtime
-from ..rules.dsl import Definition, references
-from ..rules.engine import evaluate, summarise, swap
+from ..rules.dsl import Definition, list_fields, references
+from ..rules.engine import RuleError, evaluate, summarise, swap
+from ..rules.mining import MiningError, mine
 from ..strategy_schemas import (
     BacktestIn,
     EvaluateIn,
     FieldOption,
     FieldsOut,
+    MineIn,
+    MineOut,
     StrategyCreateIn,
     StrategyDetail,
     StrategyOut,
@@ -402,6 +405,85 @@ def evaluate_one(version_id: uuid.UUID, body: EvaluateIn, _: CurrentUser, db: Db
         {"code": version.strategy.code, "version": version.version},
         (time.perf_counter() - started) * 1000,
     ) | {"trace": result.trace}
+
+
+MAX_CANDIDATES = 100
+
+
+@router.post("/strategy-versions/{version_id}/mine", response_model=MineOut)
+def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> MineOut:
+    """Rule mining: threshold rules found in a labelled dataset, measured against this version.
+
+    Read-only, like the console: the candidates are suggestions until they are added to a draft.
+    By default every numeric feature column is searched except identifiers that the version
+    checks against a watchlist (a phone number is numeric but has no risky threshold).
+    """
+    version = get_version(db, version_id)
+    dataset = get_dataset(db, body.dataset_id)
+    if not dataset.target_column:
+        raise ApiError(400, "no_target", "Set the dataset's target column first")
+    started = time.perf_counter()
+    definition = Definition.model_validate(version.definition)
+    numeric = [c.column_name for c in dataset.columns if c.role == "feature" and c.dtype == "numeric"]
+    if body.columns is None:
+        identifiers = list_fields(definition)
+        columns = [
+            c.column_name
+            for c in dataset.columns
+            if c.column_name in numeric and not {c.column_name, c.name} & identifiers
+        ]
+    else:
+        names = list(dict.fromkeys(body.columns))
+        known = {c.column_name for c in dataset.columns}
+        if unknown := [c for c in names if c not in known]:
+            raise ApiError(400, "unknown_column", "Column not found in the dataset", {"columns": unknown})
+        if other := [c for c in names if c not in numeric]:
+            raise ApiError(
+                400, "column_not_numeric", "Only numeric feature columns can be searched", {"columns": other}
+            )
+        columns = names
+
+    frame, y, _months = dataset_frame(db, dataset)
+    existing, baseline_error = None, None
+    try:
+        existing = evaluate(definition, frame, runtime.context_for(db, definition))
+    except RuleError as exc:
+        baseline_error = exc.code
+    labels: dict[str, tuple[str | None, str | None]] = {
+        c.column_name: (c.name, None) for c in dataset.columns
+    }
+    for code, name, name_en in db.execute(
+        select(Indicator.code, Indicator.name, Indicator.name_en).where(Indicator.code.in_(columns))
+    ):
+        labels[code] = (name, name_en)
+    try:
+        result = mine(
+            frame,
+            y,
+            columns,
+            method=body.method,
+            max_bins=body.max_bins,
+            min_hit_rate=body.min_hit_rate,
+            min_lift=body.min_lift,
+            labels=labels,
+            existing=existing,
+            terminal={r.code for r in definition.rules if r.terminal},
+        )
+    except MiningError as exc:
+        raise ApiError(400, exc.code, str(exc), exc.detail or None) from exc
+    total = len(result["candidates"])
+    return MineOut(
+        dataset={"id": str(dataset.id), "name": dataset.name},
+        method=body.method,
+        max_bins=body.max_bins,
+        min_hit_rate=body.min_hit_rate,
+        min_lift=body.min_lift,
+        baseline_error=baseline_error,
+        missing_fields=existing.missing_fields if existing is not None else [],
+        total=total,
+        seconds=round(time.perf_counter() - started, 3),
+        **(result | {"candidates": result["candidates"][:MAX_CANDIDATES]}),
+    )
 
 
 def response_body(

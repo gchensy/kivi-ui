@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  RiAddLine,
   RiArrowGoBackLine,
   RiCheckDoubleLine,
   RiCheckLine,
@@ -12,24 +13,27 @@ import {
   RiShutDownLine,
   RiSpeedUpLine,
 } from "@remixicon/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { Chip } from "@/components/base/badges/chip";
+import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Button, ButtonLink } from "@/components/base/buttons/button";
 import { ProgressBar } from "@/components/base/progress/progress";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
+import { CutoffChart } from "@/components/kivi/charts/cutoff";
 import { BandsChart, KsCurveChart, RocChart, SPLIT_COLOR, SPLIT_ORDER } from "@/components/kivi/charts/models";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
 import { VersionStatusChip } from "@/components/kivi/model-status";
 import { ChartPanel, DataTable, MetricSwitch, Panel } from "@/components/kivi/panel";
+import { nextRuleCode } from "@/components/kivi/rules";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
 import { levelOf, StatusBadge } from "@/components/kivi/status";
@@ -37,8 +41,19 @@ import { api, errorMessage } from "@/lib/api";
 import { binLabel, bandLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
 import { indicatorName } from "@/lib/indicators";
-import { useDatasets, useMe, useVersion } from "@/lib/queries";
-import type { Job, Split, TrainResult, VersionDetail } from "@/lib/types";
+import { useDatasets, useMe, useModel, useStrategies, useVersion } from "@/lib/queries";
+import type {
+  CutoffResult,
+  DatasetDetail,
+  Job,
+  RuleSpec,
+  Split,
+  StrategyDefinition,
+  StrategyDetail,
+  StrategyVersionDetail,
+  TrainResult,
+  VersionDetail,
+} from "@/lib/types";
 import { cx } from "@/utils/cx";
 
 type Action = "submit" | "approve" | "reject" | "online" | "retire";
@@ -223,6 +238,348 @@ function TrainingProgress({ training }: { training: VersionDetail["training"] })
   );
 }
 
+type Period = "all" | "train" | "oot" | "custom";
+
+/** A rule that declines on the model's score alone: the one a new cut-off should replace. */
+function scoreRule(rule: RuleSpec, code: string): boolean {
+  const [only, ...rest] = rule.when.items;
+  return (
+    rule.enabled &&
+    rule.decision === "reject" &&
+    !rest.length &&
+    !!only &&
+    "field" in only &&
+    only.field === `model:${code}.score` &&
+    (only.op === "lt" || only.op === "le")
+  );
+}
+
+/** `definition` with `score < x` as a decline rule: replacing `replace`'s condition, or appended. */
+function withCutoff(definition: StrategyDefinition, code: string, x: number, replace: string | null): { definition: StrategyDefinition; rule: string } {
+  const when = { mode: "all" as const, items: [{ field: `model:${code}.score`, op: "lt" as const, value: x }] };
+  const names = { name: `评分 < ${x}`, name_en: `Score below ${x}` };
+  if (replace && definition.rules.some((r) => r.code === replace)) {
+    return { definition: { ...definition, rules: definition.rules.map((r) => (r.code === replace ? { ...r, ...names, when } : r)) }, rule: replace };
+  }
+  const rule = nextRuleCode(definition.rules);
+  const added: RuleSpec = { code: rule, ...names, enabled: true, decision: "reject", terminal: false, reason: "LOW_SCORE", when };
+  return { definition: { ...definition, rules: [...definition.rules, added] }, rule };
+}
+
+function CutoffRuleModal({ version, threshold, onClose }: { version: VersionDetail; threshold: number; onClose: () => void }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const router = useRouter();
+  const client = useQueryClient();
+  const me = useMe();
+  const model = useModel(version.model.id);
+  const strategies = useStrategies();
+  const [strategyId, setStrategyId] = useState<string | null>(null);
+  const chosenId = strategyId ?? strategies.data?.[0]?.id ?? null;
+  // Same cache keys as useStrategy / useStrategyVersion, fetched only once there is an id.
+  const strategy = useQuery({
+    queryKey: ["strategies", chosenId],
+    queryFn: ({ signal }) => api<StrategyDetail>(`/strategies/${chosenId}`, { signal }),
+    enabled: !!chosenId,
+  });
+  const isAdmin = me.data?.role === "admin";
+  const versions = strategy.data?.versions ?? [];
+  const onlineNumber = strategy.data?.online?.version ?? 0;
+  // A draft older than the online version would undo its changes when submitted: copy anew instead.
+  // Admins may edit anyone's draft, but their own comes first.
+  const draft = versions
+    .filter((v) => v.status === "draft" && v.version > onlineNumber && (isAdmin || v.author?.id === me.data?.id))
+    .sort((a, b) => Number(b.author?.id === me.data?.id) - Number(a.author?.id === me.data?.id) || b.version - a.version)[0];
+  const othersDraft = draft && draft.author && draft.author.id !== me.data?.id ? draft.author.display_name : null;
+  const base = draft ?? strategy.data?.online ?? versions[0] ?? null;
+  const source = useQuery({
+    queryKey: ["strategy-versions", base?.id],
+    queryFn: ({ signal }) => api<StrategyVersionDetail>(`/strategy-versions/${base?.id}`, { signal }),
+    enabled: !!base,
+  });
+  const targetVersion = draft?.version ?? Math.max(0, ...versions.map((v) => v.version)) + 1;
+  const existing = source.data?.definition.rules.find((r) => scoreRule(r, version.model.code)) ?? null;
+  const [replace, setReplace] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const code = version.model.code;
+  const online = model.data?.online;
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!chosenId || !base) throw new Error("no strategy");
+      // Edit the user's draft, or copy a new one from the base; either way start from the saved rules.
+      const target = draft
+        ? await api<StrategyVersionDetail>(`/strategy-versions/${draft.id}`)
+        : await api<StrategyVersionDetail>(`/strategies/${chosenId}/versions`, { body: { copy_from: base.id } });
+      const keep = target.definition.rules.find((r) => scoreRule(r, code));
+      const next = withCutoff(target.definition, code, threshold, replace && keep ? keep.code : null);
+      return api<StrategyVersionDetail>(`/strategy-versions/${target.id}`, { method: "PUT", body: { definition: next.definition } });
+    },
+    // Refresh even on failure: a draft copied before a failed save is then found and reused.
+    onSettled: () => client.invalidateQueries({ queryKey: ["strategies"] }),
+    onSuccess: (saved) => {
+      client.setQueryData(["strategy-versions", saved.id], saved);
+      toast.success(t("mdl.cutoff.done", { strategy: saved.strategy.code, version: saved.version }), {
+        actions: [{ label: t("mdl.cutoff.open"), onClick: () => router.push(`/strategies/${saved.strategy.id}/v/${saved.id}`) }],
+      });
+      onClose();
+    },
+    onError: (err) => setError(errorMessage(err, t)),
+  });
+
+  const plan =
+    base && source.data
+      ? (existing && replace
+          ? t("mdl.cutoff.planReplace", { version: targetVersion, rule: existing.code, x: threshold })
+          : t("mdl.cutoff.planAdd", { version: targetVersion, rule: nextRuleCode(source.data.definition.rules), x: threshold })) +
+        (othersDraft ? ` ${t("mdl.cutoff.draftOf", { name: othersDraft })}` : "")
+      : null;
+
+  return (
+    <Modal isOpen onClose={onClose} title={t("mdl.cutoff.create")} description={t("mdl.cutoff.modalDesc", { x: threshold })}>
+      <div className="flex flex-col gap-4">
+        {strategies.data && strategies.data.length === 0 ? (
+          <p className="text-body-2-regular text-text-tertiary">{t("mdl.cutoff.noStrategies")}</p>
+        ) : (
+          <SelectField
+            label={t("mdl.cutoff.strategy")}
+            value={chosenId}
+            onChange={setStrategyId}
+            options={(strategies.data ?? []).map((s) => ({ id: s.id, label: `${s.code} · ${i18n.locale === "en-US" && s.name_en ? s.name_en : s.name}` }))}
+          />
+        )}
+        {existing && (
+          <Checkbox isSelected={replace} onChange={setReplace}>
+            {t("mdl.cutoff.replace", { rule: existing.code, name: i18n.locale === "en-US" && existing.name_en ? existing.name_en : existing.name })}
+          </Checkbox>
+        )}
+        {base && plan && (
+          <ul className="flex flex-col gap-1 rounded-xl bg-background-secondary-default px-3 py-2 text-body-2-regular text-text-secondary">
+            {!draft && <li>{t("mdl.cutoff.planNewDraft", { from: base.version })}</li>}
+            <li>{plan}</li>
+          </ul>
+        )}
+        {version.status !== "online" && (
+          <p className="rounded-xl bg-status-yellow-background px-3 py-2 text-body-2-regular text-status-yellow-text">
+            {online ? t("mdl.cutoff.notOnline", { version: version.version }) : t("mdl.cutoff.noOnlineModel")}
+          </p>
+        )}
+        <FormError message={error} />
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
+          <Button disabled={!base || !source.data || save.isPending} onClick={() => save.mutate()}>
+            {t("mdl.cutoff.create")}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function CutoffPanel({ version }: { version: VersionDetail }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const datasets = useDatasets();
+  const [datasetId, setDatasetId] = useState(version.dataset?.id ?? "");
+  const [period, setPeriod] = useState<Period>("all");
+  const [range, setRange] = useState<{ start: string | null; end: string | null }>({ start: null, end: null });
+  const [count, setCount] = useState("20");
+  const [revenue, setRevenue] = useState("");
+  const [loss, setLoss] = useState("");
+  const [chosen, setChosen] = useState<number | null>(null);
+  const [creating, setCreating] = useState(false);
+  const columns = useQuery({
+    queryKey: ["datasets", datasetId],
+    queryFn: ({ signal }) => api<DatasetDetail>(`/datasets/${datasetId}`, { signal }),
+    enabled: !!datasetId,
+  });
+  const body = { dataset_id: datasetId || null, ...range, cutoffs: Number(count), revenue: revenue || null, loss: loss || null };
+  const query = useQuery({
+    queryKey: ["cutoffs", version.id, body],
+    queryFn: ({ signal }) => api<CutoffResult>(`/model-versions/${version.id}/cutoffs`, { body, signal }),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const data = query.data;
+  const current = data ? [...new Set(data.current.map((c) => c.threshold))] : [];
+  const picked = chosen ?? current[0] ?? null;
+  const labelled = (datasets.data ?? []).filter((d) => d.target_column && d.source !== "score");
+  const numeric = (columns.data?.columns ?? []).filter((c) => c.dtype === "numeric" && c.column_name !== columns.data?.target_column);
+  const month = (m: string) => i18n.month(m, true);
+  const periods = data?.periods ?? {};
+  const name = (c: { name: string; name_en: string | null }) => (i18n.locale === "en-US" && c.name_en ? c.name_en : c.name);
+  const hasAmounts = data?.cutoffs.some((r) => r.approved_revenue != null || r.approved_loss != null);
+
+  const choosePeriod = (next: Period) => {
+    setPeriod(next);
+    const span = next === "train" || next === "oot" ? periods[next] : undefined;
+    if (span) setRange({ start: span[0], end: span[1] });
+    else if (next === "all") setRange({ start: null, end: null });
+    else setRange({ start: data?.months[0] ?? null, end: data?.months.at(-1) ?? null });
+  };
+
+  return (
+    <Panel
+      title={t("mdl.cutoff.title")}
+      description={t("mdl.cutoff.desc")}
+      actions={
+        <Button leadingIcon={RiAddLine} disabled={picked === null} onClick={() => setCreating(true)}>
+          {t("mdl.cutoff.create")}
+          {picked !== null ? ` · < ${picked}` : ""}
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <SelectField
+            label={t("mdl.cutoff.dataset")}
+            value={datasetId || null}
+            onChange={(v) => {
+              setDatasetId(v);
+              setPeriod("all");
+              setRange({ start: null, end: null });
+              setRevenue("");
+              setLoss("");
+            }}
+            options={labelled.map((d) => ({ id: d.id, label: d.name }))}
+          />
+          <SelectField
+            label={t("mdl.cutoff.period")}
+            value={period}
+            onChange={(v) => choosePeriod(v as Period)}
+            options={[
+              { id: "all", label: t("mdl.cutoff.periods.all") },
+              ...(["train", "oot"] as const)
+                .filter((k) => periods[k])
+                .map((k) => ({ id: k, label: t(`mdl.cutoff.periods.${k}`, { start: month(periods[k]![0]), end: month(periods[k]![1]) }) })),
+              ...(data?.months.length ? [{ id: "custom", label: t("mdl.cutoff.periods.custom") }] : []),
+            ]}
+          />
+          <SelectField
+            label={t("mdl.cutoff.count")}
+            value={count}
+            onChange={setCount}
+            options={["10", "20", "30", "50"].map((n) => ({ id: n, label: n }))}
+          />
+          <SelectField
+            label={t("mdl.cutoff.revenueColumn")}
+            value={revenue}
+            onChange={setRevenue}
+            options={[{ id: "", label: t("mdl.cutoff.none") }, ...numeric.map((c) => ({ id: c.column_name, label: c.name }))]}
+          />
+          <SelectField
+            label={t("mdl.cutoff.lossColumn")}
+            value={loss}
+            onChange={setLoss}
+            options={[{ id: "", label: t("mdl.cutoff.none") }, ...numeric.map((c) => ({ id: c.column_name, label: c.name }))]}
+          />
+        </div>
+        {period === "custom" && data && (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            <SelectField
+              label={t("mdl.cutoff.start")}
+              value={range.start}
+              onChange={(v) => setRange((r) => ({ start: v, end: r.end && r.end < v ? v : r.end }))}
+              options={data.months.map((m) => ({ id: m, label: month(m) }))}
+            />
+            <SelectField
+              label={t("mdl.cutoff.end")}
+              value={range.end}
+              onChange={(v) => setRange((r) => ({ start: r.start && r.start > v ? v : r.start, end: v }))}
+              options={data.months.map((m) => ({ id: m, label: month(m) }))}
+            />
+          </div>
+        )}
+
+        <FormError message={query.error ? errorMessage(query.error, t) : null} />
+        {!data && !query.error && <p className="py-10 text-center text-body-regular text-text-tertiary">{t("mdl.cutoff.running")}</p>}
+        {data && (
+          <>
+            <div className="flex flex-col gap-1 text-body-2-regular text-text-secondary">
+              <span>
+                {t("mdl.cutoff.summary", { rows: i18n.num(data.rows), bad: i18n.pct(data.bad_rate, 2), min: data.score_range[0], max: data.score_range[1] })}
+                {data.unlabelled ? ` · ${t("mdl.cutoff.unlabelled", { n: i18n.num(data.unlabelled) })}` : ""}
+              </span>
+              {data.current.length > 0 && (
+                <span>
+                  {t("mdl.cutoff.currentNote", {
+                    items: data.current
+                      .map((c) => `${c.strategy} v${c.version} ${c.rule}「${name(c)}」${c.simple ? "" : `（${t("mdl.cutoff.compound")}）`}`)
+                      .join(i18n.locale === "en-US" ? ", " : "、"),
+                  })}
+                </span>
+              )}
+              <span className="text-text-tertiary">{t("mdl.cutoff.pick")}</span>
+            </div>
+            <div className={cx("h-[280px] transition-opacity", query.isFetching && "opacity-60")}>
+              <CutoffChart rows={data.cutoffs} chosen={picked} current={current} />
+            </div>
+            <Legend
+              items={[
+                { label: t("mdl.cutoff.approval"), color: "var(--viz-1)", shape: "line" },
+                { label: t("mdl.cutoff.approvedBad"), color: "var(--viz-2)", shape: "line" },
+              ]}
+            />
+            <div className="max-h-[420px] overflow-auto rounded-xl bg-background-primary-default">
+              <table className="bui-table bui-table-sm">
+                <thead>
+                  <tr>
+                    <th>{t("mdl.cutoff.threshold")}</th>
+                    <th className="!text-end">{t("mdl.cutoff.approval")}</th>
+                    <th className="!text-end">{t("mdl.cutoff.approvedBad")}</th>
+                    <th className="!text-end">{t("mdl.cutoff.declinedBad")}</th>
+                    <th className="!text-end">{t("mdl.cutoff.declinedGood")}</th>
+                    <th className="!text-end">{t("mdl.cutoff.approved")}</th>
+                    <th className="!text-end">{t("mdl.cutoff.declined")}</th>
+                    {hasAmounts && data.revenue && <th className="!text-end">{t("mdl.cutoff.approvedRevenue")}</th>}
+                    {hasAmounts && data.loss && <th className="!text-end">{t("mdl.cutoff.approvedLoss")}</th>}
+                    {hasAmounts && data.revenue && data.loss && <th className="!text-end">{t("mdl.cutoff.profit")}</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.cutoffs.map((r) => {
+                    const selected = r.threshold === picked;
+                    return (
+                      <tr key={r.threshold} className={cx("cursor-pointer", selected && "bg-background-secondary-default")} onClick={() => setChosen(r.threshold)}>
+                        <td>
+                          <button
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setChosen(r.threshold);
+                            }}
+                            className="flex items-center gap-2 rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          >
+                            <span className={cx("size-2 shrink-0 rounded-full", selected ? "bg-accent-500" : "bg-background-tertiary-default")} aria-hidden />
+                            <span className="font-mono text-body-2-medium text-text-primary tabular-nums">&lt; {r.threshold}</span>
+                            {r.current && <Chip variant="caption" color="neutral">{t("mdl.cutoff.current")}</Chip>}
+                            {data.best_profit === r.threshold && <Chip variant="caption" color="lime">{t("mdl.cutoff.bestProfit")}</Chip>}
+                          </button>
+                        </td>
+                        <td className="text-end tabular-nums">{i18n.pct(r.approval_rate, 1)}</td>
+                        <td className="text-end tabular-nums">{i18n.pct(r.approved_bad_rate, 2)}</td>
+                        <td className="text-end tabular-nums">{i18n.pct(r.declined_bad_share, 1)}</td>
+                        <td className="text-end tabular-nums">{i18n.pct(r.declined_good_share, 1)}</td>
+                        <td className="text-end tabular-nums">{i18n.num(r.approved)}</td>
+                        <td className="text-end tabular-nums">{i18n.num(r.declined)}</td>
+                        {hasAmounts && data.revenue && <td className="text-end tabular-nums">{i18n.num(r.approved_revenue ?? null, { maximumFractionDigits: 0 })}</td>}
+                        {hasAmounts && data.loss && <td className="text-end tabular-nums">{i18n.num(r.approved_loss ?? null, { maximumFractionDigits: 0 })}</td>}
+                        {hasAmounts && data.revenue && data.loss && <td className="text-end tabular-nums">{i18n.num(r.profit ?? null, { maximumFractionDigits: 0 })}</td>}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+      {creating && picked !== null && <CutoffRuleModal version={version} threshold={picked} onClose={() => setCreating(false)} />}
+    </Panel>
+  );
+}
+
 export default function VersionPage() {
   const i18n = useI18n();
   const { t } = i18n;
@@ -391,6 +748,8 @@ export default function VersionPage() {
               />
             }
           />
+
+          <CutoffPanel version={version} />
 
           <Panel
             title={t("mdl.coefficients")}

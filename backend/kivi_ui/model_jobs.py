@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .analytics.binning import BinningError
+from .analytics.reasons import reason_columns
 from .analytics.training import Candidate, TrainConfig, TrainingError, score_frame, train
 from .data import store
 from .jobs import JobFailed, handler, on_failure, report_progress
@@ -114,6 +115,7 @@ def score_dataset(db: Session, job: Job) -> dict[str, Any]:
         {column: frame[found] for column, found in mapping.items()}, index=frame.index
     )
     scored = score_frame(version.result, features_frame)
+    scored = pd.concat([scored, reason_columns(version.result, features_frame)], axis=1)
     headers = {c.column_name: c.name for c in source.columns}
     output = pd.concat([frame[keys].rename(columns=headers), scored], axis=1)
     names = store.sanitize([str(c) for c in output.columns])  # positional: c3 for a Chinese header

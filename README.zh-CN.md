@@ -42,10 +42,10 @@
 
 - 🗂️ **数据进来，几秒出画像。** 上传 CSV，自动识别分隔符、UTF-8 或 GBK 编码、字段类型、目标列和日期列；按月统计样本量与坏样本率，给出字段画像和每个特征的快速 IV。
 - 📏 **指标经得起推敲。** 基于 [kivi](https://github.com/gchensy/kivi) 的分箱工作台：等频、等距、卡方合并、决策树、单调 WOE、手工切点、类别分组与有序类别（只合并相邻等级，如工作年限段），特殊值单独成箱；每个指标可保存多个方案，并按月跟踪 PSI。
-- 🧮 **不写代码也能开发评分卡。** 训练向导支持跨时间验证与测试集划分、IV → VIF → 系数符号 → 显著性逐步筛选和 PDO 刻度，由后台任务队列执行；版本报告含各样本 AUC/KS/Gini、ROC 与 KS 曲线、十等分、系数、VIF 和变量稳定性。
+- 🧮 **不写代码也能开发评分卡。** 训练向导支持跨时间验证与测试集划分、IV → VIF → 系数符号 → 显著性逐步筛选和 PDO 刻度，由后台任务队列执行；版本报告含各样本 AUC/KS/Gini、ROC 与 KS 曲线、十等分、系数、VIF 和变量稳定性，以及切分点分析（每条分数线的通过率与通过客群坏账率，可选收益与损失），选中的分数线可一键写入策略草稿作为拒绝规则。
 - 🛡️ **上线有治理。** 模型与策略都走 草稿 → 待审批 → 已批准 → 已上线 → 已下线，四眼原则审批，每个模型或策略只有一个在线版本，每一步写入审计日志。
 - ⚖️ **策略用数据说话。** 规则编辑器可组合请求字段、模型分与名单，并支持终止规则（白名单）；回测给出决策分布、各决策坏账率、每条规则的命中与独占命中、月度通过率，以及与在线版本的切换矩阵。
-- ⚡ **实时决策。** `POST /api/v1/decide/{策略编码}`，API 令牌只存哈希，请求号幂等重放；决策记录保留每次调用的执行轨迹，名单字段脱敏。
+- ⚡ **实时决策。** `POST /api/v1/decide/{策略编码}`，API 令牌只存哈希，请求号幂等重放；每个模型分附带评分原因码（扣分最多的三个变量）；决策记录保留每次调用的执行轨迹，名单字段脱敏。
 - 📡 **监控会主动报警。** 计划运行变量 PSI、变量 IV 衰减、分数 PSI、KS、通过率与规则命中率检查；预警在预警中心认领和处理，指标恢复后自动关闭，并汇总到实时风控总览。
 - 🌗 **中英双语，明暗主题。** 所有页面支持中英文与明暗主题切换，每张图表都能切换为表格查看。
 
@@ -170,7 +170,23 @@ curl -X POST http://localhost:3000/api/v1/decide/RETAIL_APPLY \
     { "code": "R05", "name": "评分 < 520", "name_en": "Score below 520", "decision": "reject" },
     { "code": "R07", "name": "合作渠道且评分 < 590", "name_en": "Partner channel, score < 590", "decision": "review" }
   ],
-  "scores": { "RETAIL_APP": { "score": 512, "probability": 0.144555 } },
+  "scores": {
+    "RETAIL_APP": {
+      "score": 512,
+      "probability": 0.144555,
+      "reasons": [
+        { "code": "debt_ratio", "name": "负债收入比", "name_en": "Debt-to-income", "unit": "ratio",
+          "group": { "kind": "interval", "lower": 0.402, "upper": 0.591 }, "unseen": false,
+          "points": 53, "best": 128, "worst": 29, "cost": 75 },
+        { "code": "credit_utilization", "name": "信用卡额度使用率", "name_en": "Card utilization", "unit": "ratio",
+          "group": { "kind": "interval", "lower": 0.707, "upper": 0.85675 }, "unseen": false,
+          "points": 31, "best": 99, "worst": 10, "cost": 68 },
+        { "code": "channel", "name": "进件渠道", "name_en": "Channel", "unit": null,
+          "group": { "kind": "category", "value": "partner" }, "unseen": false,
+          "points": 32, "best": 84, "worst": 32, "cost": 52 }
+      ]
+    }
+  },
   "strategy": { "code": "RETAIL_APPLY", "version": 1 },
   "missing_fields": [],
   "latency_ms": 16.82,
@@ -178,7 +194,7 @@ curl -X POST http://localhost:3000/api/v1/decide/RETAIL_APPLY \
 }
 ```
 
-终止规则（白名单）优先决定；否则取最严重的命中结果（拒绝 > 人工审核 > 通过），所有命中规则都会返回。同一个 `request_id` 再次调用会直接返回第一次的结果（`"replayed": true`）。
+终止规则（白名单）优先决定；否则取最严重的命中结果（拒绝 > 人工审核 > 通过），所有命中规则都会返回。每个模型分的 `reasons` 列出扣分最多的变量：申请人所在分箱相对该变量最高分少得的分数（`cost` = `best` − `points`），从多到少，可直接用于拒绝通知。模型未见过的取值（或训练时没有缺失、此时缺失的值）按中性分计，若因此扣分也会列为原因，并标记 `"unseen": true`。同一个 `request_id` 再次调用会直接返回第一次的结果（`"replayed": true`）。
 
 ## 🏗️ 架构
 

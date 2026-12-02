@@ -2,14 +2,21 @@
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
+import numpy as np
+import pandas as pd
 from fastapi import APIRouter, Request, status
 from sqlalchemy import func, select
 
 from .. import audit, jobs
+from ..analytics import cutoff
+from ..analytics.training import score_frame
+from ..data import store
 from ..deps import CurrentUser, Db
 from ..errors import ApiError
 from ..model_schemas import (
+    CutoffIn,
     JobOut,
     ModelCreateIn,
     ModelDetail,
@@ -21,8 +28,9 @@ from ..model_schemas import (
     VersionDetail,
     VersionSummary,
 )
-from ..models import Indicator, Job, ModelReview, ModelVersion, RiskModel, Role
+from ..models import Indicator, Job, ModelReview, ModelVersion, RiskModel, Role, StrategyVersion
 from ..rules import runtime
+from ..rules.dsl import Definition
 from .datasets import ensure_owner, get_dataset
 from .lifecycle import transition
 
@@ -227,6 +235,123 @@ def score(version_id: uuid.UUID, body: ScoreIn, request: Request, user: CurrentU
     db.commit()
     db.refresh(job)
     return job
+
+
+def _current_cutoffs(db: Db, code: str) -> list[dict[str, Any]]:
+    """Decline rules of online strategies on this model's score, with their whole-point threshold."""
+    found = []
+    for version in db.scalars(select(StrategyVersion).where(StrategyVersion.status == "online")).unique():
+        for rule in cutoff.current_rules(Definition.model_validate(version.definition), code):
+            found.append({"strategy": version.strategy.code, "version": version.version, **rule})
+    return found
+
+
+@router.post("/model-versions/{version_id}/cutoffs")
+def cutoffs(version_id: uuid.UUID, body: CutoffIn, _: CurrentUser, db: Db) -> dict[str, Any]:
+    """Approval and bad rates at each decline threshold of the version's score on a labelled sample.
+
+    Read-only, like a backtest. Rows without a known outcome don't count. A threshold ``X``
+    declines scores below ``X``, the rows that ``model:CODE.score lt X`` hits.
+    """
+    version = get_version(db, version_id)
+    if version.status in ("training", "failed") or not version.result.get("features"):
+        raise ApiError(409, "invalid_transition", "Only trained versions have scores to cut")
+    dataset_id = body.dataset_id or version.dataset_id
+    if dataset_id is None:
+        raise ApiError(400, "dataset_required", "Choose a dataset")
+    dataset = get_dataset(db, dataset_id)
+    if not dataset.target_column:
+        raise ApiError(400, "no_target", "Choose the target column of this dataset first")
+    columns = {c.column_name: c for c in dataset.columns}
+    by_header = {c.name: c.column_name for c in dataset.columns}
+    # Match each input by its uploaded header, as batch scoring does; SQL names of non-ASCII
+    # headers are positional, so they only count for versions trained before headers were kept.
+    inputs, missing = {}, []
+    for f in version.result["features"]:
+        header = f.get("header")
+        found = by_header.get(header) if header else (f["column"] if f["column"] in columns else None)
+        if found is None:
+            missing.append(header or f["column"])
+        else:
+            inputs[f["column"]] = found
+    if missing:
+        raise ApiError(400, "missing_columns", "The dataset lacks inputs of the model", {"columns": missing})
+    amounts = {k: v for k, v in (("revenue", body.revenue), ("loss", body.loss)) if v}
+    for role, name in amounts.items():
+        if name not in columns:
+            raise ApiError(400, "unknown_column", "Column not found in the dataset", {"columns": [name]})
+        if columns[name].dtype != "numeric":
+            raise ApiError(422, "not_numeric", f"The {role} column must be numeric", {"column": name})
+    if (body.start or body.end) and not dataset.date_column:
+        raise ApiError(400, "no_date_column", "The dataset has no date column to filter by month")
+
+    wanted = [*inputs.values(), dataset.target_column, *amounts.values()]
+    if dataset.date_column:
+        wanted.append(dataset.date_column)
+    frame = store.read_columns(db, dataset, list(dict.fromkeys(wanted)))
+    y = store.labels(dataset, frame)
+    month = (
+        pd.to_datetime(frame[dataset.date_column], errors="coerce").dt.to_period("M").astype("string")
+        if dataset.date_column
+        else None
+    )
+    in_range = pd.Series(True, index=frame.index)
+    if month is not None and (body.start or body.end):
+        in_range = month.notna() & (month >= (body.start or "0000-00")) & (month <= (body.end or "9999-99"))
+    keep = in_range & y.notna()
+    if y[keep].nunique() < 2:
+        raise ApiError(400, "cutoff_labels", "The chosen rows need both good and bad outcomes")
+    kept = frame[keep].reset_index(drop=True)
+    target = y[keep].astype(int).reset_index(drop=True)
+    values = {}
+    for role, name in amounts.items():
+        series = pd.to_numeric(kept[name], errors="coerce")
+        bad = int((~np.isfinite(series) | (series < 0)).sum())
+        if bad:
+            raise ApiError(
+                422,
+                "invalid_amounts",
+                f"The {role} column needs a finite, non-negative amount on every row",
+                {"column": name, "rows": bad},
+            )
+        values[role] = series
+    score = score_frame(version.result, pd.DataFrame({c: kept[s] for c, s in inputs.items()}))["score"]
+
+    current = _current_cutoffs(db, version.model.code)
+    thresholds = [
+        *cutoff.quantile_thresholds(score, body.cutoffs),
+        *body.thresholds,
+        *(c["threshold"] for c in current),
+    ]
+    rows = cutoff.table(score, target, thresholds, revenue=values.get("revenue"), loss=values.get("loss"))
+    marks = {c["threshold"] for c in current}
+    for row in rows:
+        row["current"] = row["threshold"] in marks
+    profits = [r for r in rows if r.get("profit") is not None]
+    evaluation = version.result.get("evaluation", {})
+    periods = (
+        {split: evaluation.get(split, {}).get("period") for split in ("train", "oot")}
+        if dataset.id == version.dataset_id
+        else {}
+    )
+    return {
+        "model": {"code": version.model.code, "version": version.version},
+        "dataset": {"id": str(dataset.id), "name": dataset.name},
+        "start": body.start,
+        "end": body.end,
+        "months": sorted(month.dropna().unique().tolist()) if month is not None else [],
+        "periods": {k: v for k, v in periods.items() if v},
+        "rows": int(len(target)),
+        "bad": int(target.sum()),
+        "bad_rate": round(float(target.mean()), 6),
+        "unlabelled": int((in_range & y.isna()).sum()),
+        "score_range": [int(score.min()), int(score.max())],
+        "revenue": body.revenue,
+        "loss": body.loss,
+        "cutoffs": rows,
+        "current": current,
+        "best_profit": max(profits, key=lambda r: r["profit"])["threshold"] if profits else None,
+    }
 
 
 @router.post("/model-versions/{version_id}/{action}", response_model=VersionDetail)

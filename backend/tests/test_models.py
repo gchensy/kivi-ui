@@ -7,6 +7,7 @@ from conftest import loan_csv, loan_frame, upload
 from sqlalchemy import func, select
 
 from kivi_ui import jobs
+from kivi_ui.analytics.reasons import reason_columns
 from kivi_ui.analytics.training import score_frame
 from kivi_ui.config import get_settings
 from kivi_ui.data import store
@@ -372,7 +373,16 @@ def test_scoring_creates_a_score_dataset(users, loans, model, db):
     assert scored["source"] == "score" and scored["owner"]["username"] == "bob"
     assert scored["name"] == "RETAIL_APP v1 · loans" and scored["row_count"] == 600
     columns = {c["column_name"]: c for c in scored["columns"]}
-    assert list(columns) == ["id", "apply_date", "target", "score", "probability"]
+    assert list(columns) == [
+        "id",
+        "apply_date",
+        "target",
+        "score",
+        "probability",
+        "reason_1",
+        "reason_2",
+        "reason_3",
+    ]
     assert (scored["target_column"], scored["date_column"], scored["id_column"]) == (
         "target",
         "apply_date",
@@ -395,6 +405,22 @@ def test_scoring_creates_a_score_dataset(users, loans, model, db):
     merged = stored.astype({"id": int}).merge(expected, on="id", suffixes=("", "_expected"))
     assert len(merged) == 600
     assert (merged.score == merged.score_expected).all()
+    # Each row also names the variables that cost it the most points.
+    reasons = ["reason_1", "reason_2", "reason_3"]
+    stored = store.read_columns(db, db.get(Dataset, scored["id"]), ["id", *reasons]).astype({"id": int})
+    wanted = pd.concat(
+        [
+            store.read_columns(db, source, ["id"]),
+            reason_columns(version["result"], store.read_columns(db, source, features)),
+        ],
+        axis=1,
+    ).astype({"id": int})
+    both = stored.merge(wanted, on="id", suffixes=("", "_expected"))
+    codes = {f["code"] for f in version["result"]["features"]}
+    for r in reasons:
+        assert (both[r].fillna("") == both[f"{r}_expected"].fillna("")).all(), r
+        assert set(both[r].dropna()) <= codes
+    assert both.reason_1.notna().any()
     assert merged.probability.to_numpy() == pytest.approx(merged.probability_expected.to_numpy(), abs=1e-6)
 
 

@@ -53,6 +53,32 @@ class ScoreIn(BaseModel):
     dataset_id: uuid.UUID
 
 
+MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _month(value: str | None) -> str | None:
+    if value is not None and not MONTH.match(value):
+        raise ValueError("months look like 2026-01")
+    return value
+
+
+Month = Annotated[str | None, AfterValidator(_month)]
+
+
+class CutoffIn(BaseModel):
+    """A cut-off analysis of a version on a labelled sample; amounts name numeric columns."""
+
+    dataset_id: uuid.UUID | None = Field(None, description="Default: the version's training dataset")
+    start: Month = None
+    end: Month = None
+    cutoffs: int = Field(20, ge=2, le=50, description="Quantile cut-offs, as kivi's cutoff_table counts them")
+    thresholds: list[Annotated[int, Field(ge=-1_000_000, le=1_000_000)]] = Field(
+        default_factory=list, max_length=20, description="Extra cut-offs"
+    )
+    revenue: str | None = Field(None, max_length=128)
+    loss: str | None = Field(None, max_length=128)
+
+
 class JobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -34,6 +34,7 @@ import { Modal } from "@/components/kivi/modal";
 import { VersionStatusChip } from "@/components/kivi/model-status";
 import { Panel } from "@/components/kivi/panel";
 import { DECISION_CHIP, nextRuleCode, RulesEditor, RulesView, TraceView } from "@/components/kivi/rules";
+import { ScoreReasons } from "@/components/kivi/score-reasons";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
 import { api, ApiError, errorMessage } from "@/lib/api";
@@ -323,6 +324,7 @@ function ConsolePanel({ version }: { version: StrategyVersionDetail }) {
             {r.missing_fields.length > 0 && (
               <p className="text-caption-1-regular text-text-tertiary">{t("stg.missingFields", { fields: r.missing_fields.join(", ") })}</p>
             )}
+            <ScoreReasons scores={r.scores} />
             <TraceView trace={r.trace ?? []} />
           </>
         ) : (

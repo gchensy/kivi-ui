@@ -275,6 +275,7 @@ def seed_strategy(db: Session, admin: User | None, analyst: User | None) -> list
     import numpy as np
     import pandas as pd
 
+    from .analytics.reasons import reason_codes
     from .models import DecisionLog, RiskList, Strategy, StrategyReview, StrategyVersion
     from .monitoring.schedule import zone
     from .routes.lists import add_items  # noqa: F401  (same hashing as the API)
@@ -375,7 +376,8 @@ def seed_strategy(db: Session, admin: User | None, analyst: User | None) -> list
     frame_y = store.labels(retail, frame)
     months = pd.to_datetime(frame.applied_on).dt.to_period("M").astype("string")
     d1, d2 = Definition.model_validate(v1.definition), Definition.model_validate(v2.definition)
-    r1 = evaluate(d1, frame, runtime.context_for(db, d1))
+    ctx1 = runtime.context_for(db, d1)
+    r1 = evaluate(d1, frame, ctx1)
     r2 = evaluate(d2, frame, runtime.context_for(db, d2))
     ran = now.isoformat(timespec="seconds")
     ref = {"id": str(retail.id), "name": retail.name}
@@ -397,6 +399,10 @@ def seed_strategy(db: Session, admin: User | None, analyst: User | None) -> list
     local_zone = zone().key
     recent = frame.applied_on >= (frame.applied_on.max() - pd.Timedelta(days=29))
     rules = {r.code: r for r in d1.rules}
+    # The score reasons the decision API would give each application.
+    scorecard = ctx1.models[MODEL_CODE].result
+    inputs = frame.loc[recent, [f["column"] for f in scorecard["features"]]]
+    reasons = dict(zip(inputs.index, reason_codes(scorecard, inputs), strict=True))
     logs = []
     for idx in frame.index[recent]:
         row = frame.loc[idx]
@@ -421,6 +427,7 @@ def seed_strategy(db: Session, admin: User | None, analyst: User | None) -> list
                     MODEL_CODE: {
                         "score": int(r1.outputs.at[idx, f"model:{MODEL_CODE}.score"]),
                         "probability": round(float(r1.outputs.at[idx, f"model:{MODEL_CODE}.prob"]), 6),
+                        "reasons": reasons[idx],
                     }
                 },
                 trace=[

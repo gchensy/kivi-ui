@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
 from kivi_ui import jobs
+from kivi_ui.analytics import binning
 from kivi_ui.config import get_settings
 from kivi_ui.data import store
 from kivi_ui.demo import (
@@ -1000,6 +1001,38 @@ def test_decide_logs_masked_input_and_replays_request_ids(users, online, token, 
     assert decide(token, GOOD, code="other").json()["code"] == "strategy_not_online"
 
 
+def expected_reasons(result: dict, record: dict) -> list[dict]:
+    """The costliest variables of one record, worked out from the version's bins and points."""
+    scale = result["scale"]
+    neutral = round((scale["offset"] - scale["factor"] * result["intercept"]) / len(result["features"]))
+    costs = []
+    for n, f in enumerate(result["features"]):
+        value = next((record[k] for k in (f["column"], f.get("header"), f["code"]) if k in record), None)
+        rule = binning.Rule.from_dict(f["rule"])
+        group = rule.assign(pd.Series([value], dtype=object if isinstance(value, str) else float)).iloc[0]
+        points = {b["code"]: b["points"] for b in f["bins"]}
+        got = points.get(group, neutral)  # a value in no bin is scored with a WOE of 0
+        best, worst = max(points.values()), min([*points.values(), neutral])
+        if best > got:
+            costs.append((best - got, -n, f, group, got, best, worst, group not in points))
+    costs.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    return [
+        {
+            "code": f["code"],
+            "name": f["name"],
+            "name_en": f.get("name_en"),
+            "unit": f.get("unit"),
+            "group": binning.Rule.from_dict(f["rule"]).describe(group),
+            "unseen": unseen,
+            "points": p,
+            "best": best,
+            "worst": worst,
+            "cost": cost,
+        }
+        for cost, _, f, group, p, best, worst, unseen in costs[:3]
+    ]
+
+
 def test_decide_matches_the_console(users, retail_model, lists, token, db):
     result = retail_model.version["result"]
     cut = int(result["score_stats"]["mean"])
@@ -1025,6 +1058,9 @@ def test_decide_matches_the_console(users, retail_model, lists, token, db):
         assert set(got["scores"]) == {"RETAIL_APP"}
         assert isinstance(got["scores"]["RETAIL_APP"]["score"], int)
         assert 0 < got["scores"]["RETAIL_APP"]["probability"] < 1
+        assert got["scores"]["RETAIL_APP"]["reasons"] == expected_reasons(result, record), record
+        log = db.scalar(select(DecisionLog).where(DecisionLog.request_id == got["request_id"]))
+        assert log.scores == got["scores"]  # logged with the reasons, so a replay returns them
         decisions.add(got["decision"])
         scores.add(got["scores"]["RETAIL_APP"]["score"])
     assert decisions == {"pass", "review", "reject"} and len(scores) > 3

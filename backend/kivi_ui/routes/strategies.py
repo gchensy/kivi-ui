@@ -506,6 +506,9 @@ def response_body(
         scores.setdefault(code, {})["score" if output == "score" else "probability"] = (
             int(value) if output == "score" else round(float(value), 6)
         )
+    # The variables that cost the applicant the most points, for adverse-action notices.
+    for code, rows in (result.reasons or {}).items():
+        scores.setdefault(code, {})["reasons"] = rows[0]
     hits = [
         {
             "code": code,

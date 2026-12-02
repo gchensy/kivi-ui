@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..analytics.reasons import reason_codes
 from ..analytics.training import score_frame
 from .dsl import MODEL_FIELD, SEVERITY, Condition, Definition, Group
 
@@ -91,9 +92,17 @@ class Evaluation:
     outputs: pd.DataFrame  # model:CODE.score / .prob columns
     missing_fields: list[str]
     trace: list[dict[str, Any]] | None = None
+    # With a trace: each model's score reasons, one list per row (see analytics.reasons).
+    reasons: dict[str, list[list[dict[str, Any]]]] | None = None
 
 
-def _model_outputs(frame: pd.DataFrame, codes: set[str], ctx: Context, missing: set[str]) -> pd.DataFrame:
+def _model_outputs(
+    frame: pd.DataFrame,
+    codes: set[str],
+    ctx: Context,
+    missing: set[str],
+    reasons: dict[str, list[list[dict[str, Any]]]] | None = None,
+) -> pd.DataFrame:
     outputs = pd.DataFrame(index=frame.index)
     for code in sorted(codes):
         runtime = ctx.models.get(code)
@@ -109,9 +118,12 @@ def _model_outputs(frame: pd.DataFrame, codes: set[str], ctx: Context, missing: 
                 columns[f["column"]] = pd.Series(np.nan, index=frame.index)
             else:
                 columns[f["column"]] = frame[source]
-        scored = score_frame(runtime.result, pd.DataFrame(columns, index=frame.index))
+        inputs = pd.DataFrame(columns, index=frame.index)
+        scored = score_frame(runtime.result, inputs)
         outputs[f"model:{code}.score"] = scored["score"]
         outputs[f"model:{code}.prob"] = scored["probability"]
+        if reasons is not None:
+            reasons[code] = reason_codes(runtime.result, inputs)
     return outputs
 
 
@@ -215,7 +227,9 @@ def evaluate(definition: Definition, frame: pd.DataFrame, ctx: Context, *, trace
     refs = references(definition)
     sensitive = frozenset(list_fields(definition))
     missing: set[str] = set()
-    outputs = _model_outputs(frame, refs["models"], ctx, missing)
+    # Reasons are for single decisions (the API and the console), which ask for a trace too.
+    reasons: dict[str, list[list[dict[str, Any]]]] | None = {} if trace else None
+    outputs = _model_outputs(frame, refs["models"], ctx, missing, reasons)
     rules = [r for r in definition.rules if r.enabled]
     hits = pd.DataFrame(index=frame.index)
     traces = [] if trace else None
@@ -258,6 +272,7 @@ def evaluate(definition: Definition, frame: pd.DataFrame, ctx: Context, *, trace
         outputs=outputs,
         missing_fields=sorted(f for f in missing if not MODEL_FIELD.match(f)),
         trace=traces,
+        reasons=reasons,
     )
 
 

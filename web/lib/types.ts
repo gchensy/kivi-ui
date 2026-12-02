@@ -432,6 +432,56 @@ export interface VersionDetail extends VersionSummary {
   training: { status: Job["status"]; progress: number } | null;
 }
 
+/** One decline threshold X: scores below X are declined, the rows `model:CODE.score lt X` hits. */
+export interface CutoffRow {
+  threshold: number;
+  approved: number;
+  approval_rate: number;
+  approved_bad: number;
+  approved_bad_rate: number | null;
+  declined: number;
+  declined_bad_share: number;
+  declined_good_share: number;
+  approved_revenue?: number | null;
+  approved_loss?: number | null;
+  profit?: number | null;
+  /** An online strategy declines below this threshold today. */
+  current: boolean;
+}
+
+/** A decline rule of an online strategy on the model's score. `simple` means it has no other condition. */
+export interface CutoffCurrent {
+  strategy: string;
+  version: number;
+  rule: string;
+  name: string;
+  name_en: string | null;
+  op: "lt" | "le";
+  value: number;
+  threshold: number;
+  simple: boolean;
+}
+
+export interface CutoffResult {
+  model: { code: string; version: number };
+  dataset: { id: string; name: string };
+  start: string | null;
+  end: string | null;
+  months: string[];
+  /** Month ranges of the training split, only on the training dataset. */
+  periods: Partial<Record<"train" | "oot", [string, string]>>;
+  rows: number;
+  bad: number;
+  bad_rate: number;
+  unlabelled: number;
+  score_range: [number, number];
+  revenue: string | null;
+  loss: string | null;
+  cutoffs: CutoffRow[];
+  current: CutoffCurrent[];
+  best_profit: number | null;
+}
+
 export interface RiskModel {
   id: string;
   code: string;
@@ -592,12 +642,35 @@ export interface TraceRule {
   when: TraceNode | null;
 }
 
+/** A variable that cost an applicant points: its bin, its points, its best bin's points and the difference. */
+export interface ScoreReason {
+  code: string;
+  name: string;
+  name_en: string | null;
+  unit?: Unit;
+  group: { kind: RuleBin["kind"]; lower?: number | null; upper?: number | null; value?: number | string };
+  /** The value fell in no bin of the model (missing or never seen) and was scored as neutral. */
+  unseen?: boolean;
+  points: number;
+  best: number;
+  /** The variable's lowest points, so the applicant's points can be placed in its range. */
+  worst?: number;
+  cost: number;
+}
+
+/** One model's output in a decision; reasons come with decisions made since reason codes were added. */
+export interface ModelScore {
+  score: number;
+  probability: number;
+  reasons?: ScoreReason[];
+}
+
 export interface DecisionResult {
   request_id: string;
   decision: Decision;
   reason: string;
   rules: { code: string; name: string; name_en: string | null; decision: Decision }[];
-  scores: Record<string, { score: number; probability: number }>;
+  scores: Record<string, ModelScore>;
   strategy: { code: string; version: number };
   missing_fields: string[];
   latency_ms: number;
@@ -708,7 +781,7 @@ export interface DecisionRow {
   decision: Decision;
   reason: string;
   hit_rules: string[];
-  scores: Record<string, { score: number; probability: number }>;
+  scores: Record<string, ModelScore>;
   latency_ms: number;
   source: "api" | "console" | "demo";
   created_at: string;

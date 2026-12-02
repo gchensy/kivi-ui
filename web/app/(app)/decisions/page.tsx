@@ -10,6 +10,7 @@ import { Input } from "@/components/base/input/input";
 import { Pagination } from "@/components/base/pagination/pagination";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { PageHeader } from "@/components/kivi/app-shell";
+import { ScoreReasons } from "@/components/kivi/score-reasons";
 import { DecisionMixBar } from "@/components/kivi/charts/strategies";
 import { DECISION_CHIP, TraceView } from "@/components/kivi/rules";
 import { SelectField } from "@/components/kivi/select-field";
@@ -63,6 +64,7 @@ function DetailDrawer({ requestId, onClose }: { requestId: string | null; onClos
                 {t(`dec.sources.${d.source}`)} · {i18n.num(d.latency_ms, { maximumFractionDigits: 1 })} ms · {i18n.date(d.created_at, { dateStyle: "medium", timeStyle: "medium" })}
               </span>
             </div>
+            <ScoreReasons scores={d.scores} />
             <div className="flex flex-col gap-4">
               <div className="flex min-w-0 flex-col gap-2">
                 <h3 className="text-body-semibold text-text-primary">{t("dec.input")}</h3>

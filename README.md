@@ -42,10 +42,10 @@ put a rule strategy online behind a real-time API, and watch it drift: in one pl
 
 - 🗂️ **Data in, profiled in seconds.** Upload a CSV and kivi-ui works out the delimiter, UTF-8 or GBK encoding, column types, the target and the date column. You get monthly volume and bad rate, column profiles and a quick IV for every feature.
 - 📏 **Indicators you can defend.** A binning workbench built on [kivi](https://github.com/gchensy/kivi): quantile, uniform, ChiMerge, decision tree, monotonic WOE, manual cut points, category groups and ordered levels (only neighbours merge, as in employment-length bands), with special values in their own bins. Save several schemes per indicator and track monthly PSI.
-- 🧮 **Scorecards without notebooks.** A training wizard with out-of-time and test splits, stepwise IV → VIF → coefficient sign → p-value selection and PDO scaling, run on a background job queue. Reports show AUC, KS and Gini per split, ROC and KS curves, deciles, coefficients, VIF and variable stability.
+- 🧮 **Scorecards without notebooks.** A training wizard with out-of-time and test splits, stepwise IV → VIF → coefficient sign → p-value selection and PDO scaling, run on a background job queue. Reports show AUC, KS and Gini per split, ROC and KS curves, deciles, coefficients, VIF and variable stability, plus a cut-off analysis (approval rate against the bad rate of the approved at each score line, with optional revenue and loss) that writes the chosen line into a strategy draft as a decline rule.
 - 🛡️ **Governed releases.** Models and strategies move from draft to in review, approved, online and retired. Four-eyes approval applies, and each model or strategy has one online version. Every step lands in the audit log.
 - ⚖️ **Strategies with evidence.** A rule editor over request fields, model scores and watchlists, with terminal whitelist rules. Backtests show the decision mix, bad rate per decision, hits and exclusive hits per rule, monthly approval and a swap matrix against the live version.
-- ⚡ **Real-time decisions.** `POST /api/v1/decide/{code}` with hashed API tokens and idempotent request IDs. The decision log keeps every call with its trace, watchlist fields masked.
+- ⚡ **Real-time decisions.** `POST /api/v1/decide/{code}` with hashed API tokens and idempotent request IDs. Each model score comes with its reason codes, the three variables that cost the applicant the most points. The decision log keeps every call with its trace, watchlist fields masked.
 - 📡 **Monitoring that raises its hand.** Scheduled feature PSI, feature IV decay, score PSI, KS, approval-rate and rule-hit checks. Alerts are claimed and resolved in an alert centre, close themselves when the metric recovers, and feed a live overview.
 - 🌗 **Bilingual, light and dark.** Every page is available in English and Chinese, in light and dark themes, and every chart has a table view.
 
@@ -170,7 +170,23 @@ curl -X POST http://localhost:3000/api/v1/decide/RETAIL_APPLY \
     { "code": "R05", "name": "评分 < 520", "name_en": "Score below 520", "decision": "reject" },
     { "code": "R07", "name": "合作渠道且评分 < 590", "name_en": "Partner channel, score < 590", "decision": "review" }
   ],
-  "scores": { "RETAIL_APP": { "score": 512, "probability": 0.144555 } },
+  "scores": {
+    "RETAIL_APP": {
+      "score": 512,
+      "probability": 0.144555,
+      "reasons": [
+        { "code": "debt_ratio", "name": "负债收入比", "name_en": "Debt-to-income", "unit": "ratio",
+          "group": { "kind": "interval", "lower": 0.402, "upper": 0.591 }, "unseen": false,
+          "points": 53, "best": 128, "worst": 29, "cost": 75 },
+        { "code": "credit_utilization", "name": "信用卡额度使用率", "name_en": "Card utilization", "unit": "ratio",
+          "group": { "kind": "interval", "lower": 0.707, "upper": 0.85675 }, "unseen": false,
+          "points": 31, "best": 99, "worst": 10, "cost": 68 },
+        { "code": "channel", "name": "进件渠道", "name_en": "Channel", "unit": null,
+          "group": { "kind": "category", "value": "partner" }, "unseen": false,
+          "points": 32, "best": 84, "worst": 32, "cost": 52 }
+      ]
+    }
+  },
   "strategy": { "code": "RETAIL_APPLY", "version": 1 },
   "missing_fields": [],
   "latency_ms": 16.82,
@@ -178,7 +194,7 @@ curl -X POST http://localhost:3000/api/v1/decide/RETAIL_APPLY \
 }
 ```
 
-Terminal rules (whitelists) decide first; otherwise the most severe hit wins (reject > review > pass) and every hit is reported. Repeating a `request_id` returns the first answer with `"replayed": true`.
+Terminal rules (whitelists) decide first; otherwise the most severe hit wins (reject > review > pass) and every hit is reported. Each model score lists its `reasons`: the variables whose bin earned the applicant the fewest points against that variable's best bin (`cost` = `best` − `points`), costliest first, for adverse-action notices. A value the model never saw (or a missing value where training had none) is scored as neutral; when that costs points it is a reason too, with `"unseen": true`. Repeating a `request_id` returns the first answer with `"replayed": true`.
 
 ## 🏗️ Architecture
 

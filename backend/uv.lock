@@ -494,16 +494,16 @@ wheels = [
 
 [[package]]
 name = "kivi"
-version = "0.4.0"
+version = "1.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pandas" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/50/9e/3fec644baccc6475234686f7dc54fc6bf69e06fe99346f715e2fedc36f05/kivi-0.4.0.tar.gz", hash = "sha256:288422b8dd9079852f9f77e53bf10d51c1b235503094c595067ad8b4754533cb", size = 180614, upload-time = "2026-11-20T03:59:32.896Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/e7/3b81cbd30c186c96bd110b5a37432db6a0eeebe7cb11a0930c161ad46a10/kivi-1.12.0.tar.gz", hash = "sha256:92fa06cd129e9f15e3c255fc691795b32289b82145bf76f7f9f21b887b8520ba", size = 2199754, upload-time = "2026-12-01T05:09:52.537Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/df/c2/2fdac178f26da65b8cb58aab9f8c27a2812739d66531d62789fd9d6f3063/kivi-0.4.0-py3-none-any.whl", hash = "sha256:2cec2de94fd312a2650ea9cadf81b1a94bbc93acc24513c4b8830eeaececcd14", size = 78954, upload-time = "2026-11-20T03:59:31.396Z" },
+    { url = "https://files.pythonhosted.org/packages/11/22/8ddec01f71cc7269dda030d6461ed249a8966ea5804e6178498f834d454a/kivi-1.12.0-py3-none-any.whl", hash = "sha256:1a65754eb61a0b089e0a1e9309a016080fd29cf36b3d9fb504a34bd7db6c9580", size = 435018, upload-time = "2026-12-01T05:09:51.037Z" },
 ]
 
 [[package]]
@@ -543,7 +543,7 @@ requires-dist = [
     { name = "argon2-cffi", specifier = ">=23.1" },
     { name = "email-validator", specifier = ">=2.1" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "kivi", specifier = ">=0.4.0" },
+    { name = "kivi", specifier = ">=1.12,<2" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pandas", specifier = ">=2.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },

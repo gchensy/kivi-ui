@@ -55,7 +55,7 @@
 | ORM / 迁移 | SQLAlchemy 2.0（同步）+ Alembic | kivi / pandas 是同步计算，同步 ORM 更简单；耗时计算放 worker。 |
 | 驱动 | psycopg 3 | Postgres 官方推荐驱动。 |
 | 密码 / 会话 | argon2id（`argon2-cffi`）+ JWT（`PyJWT`），httpOnly Cookie | 无需额外会话存储。 |
-| 计算 | **kivi**（PyPI 依赖 `kivi>=0.4.0`，由 uv 装进 `backend/.venv`，不引用本地路径）+ scikit-learn | kivi 0.4 提供 `bin_edges`、`cut`（特殊值分组）、`chimerge_edges`、`tree_edges`、`monotonic_edges`、`woe_table`、`psi_table`；逻辑回归与 ROC 暂用 scikit-learn，kivi 提供评分卡建模接口后切换。 |
+| 计算 | **kivi**（PyPI 依赖 `kivi>=1.12,<2`，由 uv 装进 `backend/.venv`，不引用本地路径）+ scikit-learn | 用到 kivi 的 `bin_edges`、`cut`（特殊值分组）、`chimerge_edges`、`tree_edges`、`monotonic_edges`、`woe_table`、`kivi.stability.psi_table`；逻辑回归与 ROC 仍用 statsmodels 与 scikit-learn（kivi 1.x 的 `kivi.selection`、`kivi.metrics` 可替代，尚未切换）。 |
 | 后台任务 | Postgres 任务表 + `SELECT … FOR UPDATE SKIP LOCKED` | 不引入 Redis/Celery，部署只要 Postgres。 |
 | 前端 | Next.js 16（App Router）+ BoardUI 源码组件 | 与 BoardUI 原生工程一致，组件直接拷贝进项目可改。 |
 | 数据请求 | TanStack Query + `openapi-typescript` 生成类型 | 后端 Pydantic schema 为唯一真相源。 |
@@ -100,7 +100,7 @@
   - 输出分箱表（区间、样本数、坏样本、坏率、WOE、IV、分数、趋势）——`kivi.binning.bin_report`。
   - 图：WOE 柱 + 坏率折线；IV / KS / AUC / 缺失率卡片。
   - 支持手工调整切点（`method="manual"`）后重算，分析结果保存为一条「分箱方案」，规则以 `BinRule.to_dict()` 存 JSONB，可被模型直接引用。
-- **稳定性**：选定参考样本与对比样本（或按月切片），用已保存的分箱规则计算 PSI —— `kivi.evaluate.psi_table`。
+- **稳定性**：选定参考样本与对比样本（或按月切片），用已保存的分箱规则计算 PSI —— `kivi.stability.psi_table`。
 - **批量筛选**：对数据集所有特征批量分箱，按 IV、趋势、缺失率排序筛选 —— `BinningTable(trends=…, errors="collect")`。
 - 衍生指标（窗口聚合，参考 `kivi.enterprise.EnterpriseIndicators` 的 3/6/9/12 月窗口）列为后续扩展。
 
@@ -337,7 +337,7 @@ kivi-ui/
 ├── docker-compose.yml          # 开发用 PostgreSQL 18（后续加入 backend / worker / web）
 ├── scripts/dev-db.sh           # docker compose 启停数据库（127.0.0.1:5433）
 ├── backend/
-│   ├── pyproject.toml          # uv；依赖 kivi>=0.3.0（PyPI），装入 backend/.venv
+│   ├── pyproject.toml          # uv；依赖 kivi>=1.12,<2（PyPI），装入 backend/.venv
 │   ├── alembic/
 │   ├── kivi_ui/
 │   │   ├── main.py             # FastAPI 应用、路由注册、异常处理、CSRF 头校验
@@ -389,7 +389,7 @@ kivi-ui/
 2. 角色只保留管理员、分析师两种。
 3. 评分：P1 采用 PDO 刻度（600 / 20:1 / 50），因为 PyPI 上的 kivi 0.3.0 尚无变量分功能；kivi 新版发布后增加 kivi 0–100 分口径。
 4. 前端用 Next.js，与 BoardUI 一致。
-5. kivi 以 PyPI 包形式（现为 `kivi>=0.4.0`）装入后端 `.venv`，不引用本地路径。
+5. kivi 以 PyPI 包形式（现为 `kivi>=1.12,<2`）装入后端 `.venv`，不引用本地路径。kivi 从 1.0 起遵循语义化版本，2.0 之前不做破坏性改动，因此上限定在 2。
 6. 按 P1→P5 逐期交付；初期以好看、可交互的可视化为首要目标。
 7. 代码托管在 GitHub `gchensy/kivi-ui`。
 8. 开源协议 MIT；界面支持中英双语与明暗主题切换。
@@ -398,3 +398,4 @@ kivi-ui/
 11. P4 的规则引擎为 kivi-ui 自研（kivi 不含规则执行）：一套 pandas 向量化实现同时服务回测、试算与实时接口；策略生命周期与模型共用 `routes/lifecycle.py`（先校验角色，再校验状态，最后校验四眼原则）。名单只存 HMAC 摘要；决策记录的请求数据与轨迹对名单字段脱敏。文本取值与数值列比较时，回测按列的存储类型比较，实时接口按请求里的 JSON 类型比较，数值字段应传数字。
 12. P5 不引入 cron 表达式与新依赖：计划只支持每小时 / 每天 / 每周 / 手动，时间按 `KIVI_TIMEZONE` 解释，用 `zoneinfo` 换算并在夏令时切换时保持本地时间；调度由现有 worker 的定时回调完成，「立即运行」同步执行。区分度监控在库里存 KS 的相对下降（正数表示变差），界面显示为相对基准期的变化（下降 10% 显示为 −10%）。P1 的模拟分析快照与 `build-analytics` 命令已删除，风控总览与稳定性页改用真实数据。
 13. 收尾修复：`seed-demo` 不再依赖仓库里的示例密码（未设置 `KIVI_DEMO_PASSWORD` 时生成随机密码并只打印一次），且在 `KIVI_ENV=production` 下拒绝运行；worker 每小时把演示决策（`source = 'demo'`）按整天顺延到今天，真实决策不受影响（部分索引 `ix_decision_logs_demo`）；规则无法执行的错误（名单不存在、模型未上线等）在回测、试算与实时接口统一返回 422。
+14. 升级到 kivi 1.12：`kivi.evaluate`（0.6 删除）改为 `kivi.stability`，`bin_edges` 的 `method` 按关键字传（0.6 起），演示数据用 `kivi.datasets.load_bank()` 代替已删除的 `Dataset.bank_data()`（1.0 删除）。在 bank 样本上核对过：五种数值分箱方法与类别分箱的切点、IV、趋势、PSI 与 kivi 0.4 完全一致，`load_bank()` 返回的数据也与原来相同，所以已保存的分箱方案与模型版本不需要迁移。

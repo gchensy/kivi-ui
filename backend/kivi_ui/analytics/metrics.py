@@ -4,7 +4,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from kivi.evaluate import psi_table
+from kivi.stability import psi_table
 from sklearn.metrics import roc_auc_score, roc_curve
 
 

@@ -15,7 +15,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 from kivi.binning import bin_edges, chimerge_edges, cut, monotonic_edges, tree_edges
-from kivi.evaluate import psi_table
+from kivi.stability import psi_table
 from kivi.woe import woe_table
 from pydantic import BaseModel, Field, model_validator
 
@@ -176,7 +176,7 @@ def fit(values: pd.Series, target: pd.Series, spec: BinSpec, kind: str) -> tuple
         warnings.simplefilter("always")
         try:
             if spec.method in ("quantile", "uniform"):
-                edges = bin_edges(numbers.dropna(), spec.bins, spec.method, special=special)
+                edges = bin_edges(numbers.dropna(), spec.bins, method=spec.method, special=special)
             elif spec.method == "chimerge":
                 edges = chimerge_edges(numbers, target, max_bins=spec.bins, alpha=spec.alpha, special=special)
             elif spec.method == "tree":

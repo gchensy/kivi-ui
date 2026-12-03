@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from kivi.univariate import profile_table
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
@@ -301,6 +302,75 @@ def _stats(series: pd.Series, dtype: str) -> dict[str, Any]:
     return {"top": [{"value": k, "share": round(float(v), 4)} for k, v in top.items()]}
 
 
+# Columns of kivi's profile_table kept in a feature's stats, under their stats names. The rest
+# repeat what profile() already stores (missing share, distinct count, top labels) or come from
+# the table's quick binning (IV, chi-squared test), which column.iv supersedes.
+# kivi profile_table column -> stats key. The shape figures describe every row, like the basic
+# statistics shown beside them; the outcome figures need labels and use the labelled rows.
+SHAPE_FIGURES = {"q01": "p01", "q99": "p99", "skewness": "skewness", "kurtosis": "kurtosis", "cv": "cv"}
+OUTCOME_FIGURES = {
+    "missing_event_rate": "missing_bad_rate",
+    "missing_lift": "missing_lift",
+    "ks": "ks",
+    "gini": "gini",
+}
+
+
+def _finite(pairs) -> dict[str, float]:
+    return {k: float(v) for k, v in pairs if v is not None and np.isfinite(v)}
+
+
+def _infinite(series: pd.Series) -> bool:
+    numbers = pd.to_numeric(series, errors="coerce") if not pd.api.types.is_numeric_dtype(series) else series
+    return pd.api.types.is_numeric_dtype(numbers) and bool(np.isinf(numbers.astype(float)).any())
+
+
+def _profile_figures(frame: pd.DataFrame, names: list[str], y: pd.Series | None) -> dict[str, dict[str, Any]]:
+    """Shape, tails and separation of feature columns from kivi's ``profile_table``, by column.
+
+    The shape and tail figures (and a numeric column's mode) cover every row, as the basic
+    statistics do. With a target holding both classes, KS, Gini and the missing values' bad rate
+    and lift come from the labelled rows, as the quick IV does. Undefined figures (NaN), such as
+    the missing bad rate of a column without missing values or the skewness of a categorical
+    column, are left out.
+    """
+    # kivi refuses a whole table for one column with infinite values: leave such columns out, so
+    # the rest is profiled in one call; they keep their basic statistics only.
+    usable = [name for name in names if not _infinite(frame[name])]
+    if not usable:
+        return {}
+
+    def tables(rows: pd.DataFrame, target: pd.Series | None) -> list[pd.DataFrame]:
+        # The table's quick IV and chi-squared test are not kept, so their binning is one bin.
+        try:
+            return [profile_table(rows, target, columns=usable, bins=1)]
+        except ValueError:
+            # Anything else kivi refuses: column by column, dropping the refused ones.
+            parts = []
+            for name in usable:
+                try:
+                    parts.append(profile_table(rows, target, columns=[name], bins=1))
+                except ValueError:
+                    continue
+            return parts
+
+    figures: dict[str, dict[str, Any]] = {}
+    for part in tables(frame, None):
+        for name, row in part.to_dict("index").items():
+            pairs = [(key, row.get(source)) for source, key in SHAPE_FIGURES.items()]
+            if row["kind"] == "numeric":
+                pairs += [("mode", row["top"]), ("mode_share", row["top_share"])]
+            figures[name] = _finite(pairs)
+    if y is not None and y.nunique() == 2:
+        labelled = y.notna()
+        rows = frame if labelled.all() else frame.loc[labelled, usable]
+        for part in tables(rows, y[labelled].astype(int)):
+            for name, row in part.to_dict("index").items():
+                outcome = [(key, row.get(source)) for source, key in OUTCOME_FIGURES.items()]
+                figures.setdefault(name, {}).update(_finite(outcome))
+    return figures
+
+
 def quick_spec(series: pd.Series, dtype: str, base: BinSpec) -> BinSpec:
     """Category grouping for categories; one bin per value for numeric columns with few values."""
     if dtype == "category":
@@ -312,18 +382,23 @@ def quick_spec(series: pd.Series, dtype: str, base: BinSpec) -> BinSpec:
 
 
 def profile(db: Session, dataset: Dataset) -> None:
-    """Recompute column statistics, quick IV (kivi, 5 quantile bins) and monthly totals."""
+    """Recompute column statistics (with kivi's profile figures for features), quick IV (kivi,
+    5 quantile bins) and monthly totals."""
     frame = read_columns(db, dataset, [c.column_name for c in dataset.columns])
     y = labels(dataset, frame) if dataset.target_column else None
     labelled = y.notna() if y is not None else None
     dataset.row_count = len(frame)
     dataset.column_count = len(dataset.columns)
     dataset.bad_rate = float(y.mean()) if y is not None and labelled.any() else None
+    features = [
+        c.column_name for c in dataset.columns if c.role == "feature" and c.dtype in ("numeric", "category")
+    ]
+    figures = _profile_figures(frame, features, y)
     for column in dataset.columns:
         series = frame[column.column_name]
         column.missing_rate = float(series.isna().mean())
         column.unique_count = int(series.nunique())
-        column.stats = _stats(series, column.dtype)
+        column.stats = {**_stats(series, column.dtype), **figures.get(column.column_name, {})}
         column.iv = None
         if column.role != "feature" or y is None or column.dtype not in ("numeric", "category"):
             continue

@@ -812,7 +812,10 @@ export default function VersionPage() {
                     <ul className="flex flex-col gap-1">
                       {f.bins.map((b) => (
                         <li key={b.code} className="grid grid-cols-[minmax(0,1fr)_96px_36px] items-center gap-2 text-body-2-regular">
-                          <span className="truncate text-text-secondary">{binLabel(b, f.unit, i18n)}</span>
+                          <span className="truncate text-text-secondary">
+                            {binLabel(b, f.unit, i18n)}
+                            {b.with_missing && <span className="text-text-tertiary"> · {t("ind.withMissing")}</span>}
+                          </span>
                           <span className="h-1.5 rounded-full bg-background-tertiary-default" aria-hidden>
                             <span className="block h-1.5 rounded-full" style={{ width: `${max === min ? 100 : 12 + ((b.points - min) / (max - min)) * 88}%`, background: "var(--viz-1)" }} />
                           </span>

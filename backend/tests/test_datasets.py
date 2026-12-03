@@ -1,9 +1,11 @@
 import re
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import pytest
 from conftest import loan_frame, upload
+from kivi.univariate import profile_table
 from sqlalchemy import func, select, text
 
 from kivi_ui.data import store
@@ -364,6 +366,154 @@ def test_failed_profiling_drops_the_new_table(make_user, login, monkeypatch, db)
         upload(ana)
     assert data_tables(db) == set()
     assert db.scalar(select(func.count()).select_from(Dataset)) == 0
+
+
+# ---- kivi profile figures -------------------------------------------------------------------
+
+# Stats key -> profile_table column. Shape figures describe every row (mode and mode_share for
+# numeric columns only); outcome figures come from the labelled rows.
+SHAPE = {
+    "p01": "q01",
+    "p99": "q99",
+    "skewness": "skewness",
+    "kurtosis": "kurtosis",
+    "cv": "cv",
+    "mode": "top",
+    "mode_share": "top_share",
+}
+OUTCOME = {
+    "missing_bad_rate": "missing_event_rate",
+    "missing_lift": "missing_lift",
+    "ks": "ks",
+    "gini": "gini",
+}
+FIGURES = SHAPE | OUTCOME
+
+
+def assert_figures(
+    columns: dict[str, dict], shape: pd.DataFrame, outcome: pd.DataFrame | None = None
+) -> None:
+    """Each profiled column stores the tables' figures, and leaves out the undefined ones.
+
+    `shape` is profile_table on every row; `outcome` on the labelled rows with the target, or
+    None when there are no outcome figures.
+    """
+    for table, keys in ((shape, SHAPE), (outcome, OUTCOME)):
+        for name, row in table.iterrows() if table is not None else ():
+            stats = columns[name]["stats"]
+            for key, source in keys.items():
+                value = row.get(source)
+                if value is None or pd.isna(value) or (key.startswith("mode") and row["kind"] != "numeric"):
+                    assert key not in stats, (name, key)
+                else:
+                    assert stats[key] == pytest.approx(float(value)), (name, key)
+    if outcome is None:
+        for name in shape.index:
+            assert set(OUTCOME).isdisjoint(columns[name]["stats"]), name
+
+
+def test_profile_stores_kivi_figures(make_user, login):
+    make_user("ana")
+    ana = login("ana")
+    columns = by_column(upload(ana).json())
+    frame = loan_frame().rename(columns={"年龄": "c8"})
+
+    # The default five bins: the kept figures do not depend on the quick binning.
+    names = sorted(FEATURES)
+    assert_figures(
+        columns, profile_table(frame, columns=names), profile_table(frame, frame.target, columns=names)
+    )
+    income, age, city = (columns[name]["stats"] for name in ("income", "c8", "city"))
+    missing = frame.income.isna()
+    assert income["missing_bad_rate"] == pytest.approx(frame.target[missing].mean())
+    assert income["missing_lift"] == pytest.approx(frame.target[missing].mean() / frame.target.mean())
+    assert 0 < income["ks"] < 1 and income["gini"] < 0  # higher incomes, fewer bad loans
+    assert income["skewness"] == pytest.approx(frame.income.skew())
+    assert income["p01"] <= income["p25"] <= income["p75"] <= income["p99"] <= income["max"]
+    assert "missing_bad_rate" not in age and age["mode_share"] == pytest.approx(
+        frame.c8.value_counts(normalize=True).max()
+    )
+    assert {"skewness", "kurtosis", "cv", "ks", "gini", "mode"}.isdisjoint(city) and "missing_lift" in city
+    for name in ("id", "apply_date", "target"):  # only features are profiled by kivi
+        assert set(FIGURES).isdisjoint(columns[name]["stats"])
+
+
+def test_profile_figures_leave_basic_stats_and_iv_alone(make_user, login, monkeypatch):
+    make_user("ana")
+    ana = login("ana")
+    profiled = by_column(upload(ana).json())
+    monkeypatch.setattr(store, "_profile_figures", lambda *_: {})
+    plain = by_column(upload(ana, name="plain").json())
+
+    assert any(set(FIGURES) & set(c["stats"]) for c in profiled.values())
+    for name, column in plain.items():
+        stats = profiled[name]["stats"]
+        assert profiled[name]["iv"] == column["iv"]
+        assert {key: stats[key] for key in column["stats"]} == column["stats"]
+        assert set(stats) - set(column["stats"]) <= set(FIGURES)
+
+
+def test_shape_figures_use_every_row_and_outcome_figures_the_labelled_rows(make_user, login):
+    make_user("ana")
+    ana = login("ana")
+    frame = loan_frame()
+    # Unlabelled rows from another population: shape figures must agree with min/max/quartiles,
+    # which describe every row, not only the labelled ones.
+    unlabelled = frame.index % 2 == 0
+    frame.loc[unlabelled, "target"] = np.nan
+    frame.loc[unlabelled, "income"] += 20000
+    dataset = upload(ana, frame.to_csv(index=False).encode()).json()
+    frame = frame.rename(columns={"年龄": "c8"})
+    assert dataset["target_column"] == "target"
+
+    names = sorted(FEATURES)
+    rows = frame[frame.target.notna()]
+    columns = by_column(dataset)
+    assert_figures(
+        columns,
+        profile_table(frame, columns=names),
+        profile_table(rows, rows.target.astype(int), columns=names),
+    )
+    income = columns["income"]["stats"]
+    assert income["min"] <= income["p01"] <= income["p25"] <= income["p75"] <= income["p99"] <= income["max"]
+    assert income["cv"] == pytest.approx(frame.income.std() / frame.income.mean())
+
+    cleared = ana.patch(f"/api/v1/datasets/{dataset['id']}", json={"clear": ["target_column"]}).json()
+    columns = by_column(cleared)
+    profiled = sorted([*FEATURES, "target"])  # the old target becomes a feature
+    assert_figures(columns, profile_table(frame, columns=profiled))
+    assert "skewness" in columns["income"]["stats"]
+
+
+def test_profile_keeps_going_when_kivi_refuses_a_column(make_user, login):
+    make_user("ana")
+    ana = login("ana")
+    frame = loan_frame()
+    frame["ratio"] = np.linspace(0, 1, len(frame))
+    frame.loc[7, "ratio"] = np.inf  # kivi refuses infinite values
+    response = upload(ana, frame.to_csv(index=False).encode())
+    assert response.status_code == 201, response.json()
+
+    columns = by_column(response.json())
+    ratio = columns["ratio"]
+    assert (ratio["dtype"], ratio["role"]) == ("numeric", "feature")
+    assert ratio["stats"]["min"] == 0 and set(FIGURES).isdisjoint(ratio["stats"])
+    frame = frame.rename(columns={"年龄": "c8"})
+    names = sorted(FEATURES)
+    assert_figures(
+        columns, profile_table(frame, columns=names), profile_table(frame, frame.target, columns=names)
+    )
+
+
+def test_profile_figures_need_both_classes():
+    frame = pd.DataFrame({"x": [1.0, 2.0, 4.0, 8.0, None], "g": ["a", "b", "a", None, "a"]})
+    figures = store._profile_figures(frame, ["x", "g"], pd.Series([0.0, 0.0, None, 0.0, 0.0]))
+    # A single class: the table describes every row, without the target figures.
+    assert figures["x"]["skewness"] == pytest.approx(frame.x.skew())
+    assert figures["x"]["kurtosis"] == pytest.approx(frame.x.kurt())
+    assert figures["x"]["cv"] == pytest.approx(frame.x.std() / frame.x.mean())
+    assert {"ks", "gini", "missing_bad_rate"}.isdisjoint(figures["x"]) and figures["g"] == {}
+    assert store._profile_figures(frame, [], None) == {}
 
 
 def test_screening_ranks_features(make_user, login):

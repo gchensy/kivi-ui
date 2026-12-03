@@ -170,8 +170,24 @@ export interface DatasetColumn {
     max?: number | string;
     mean?: number;
     std?: number;
+    p25?: number;
     p50?: number;
+    p75?: number;
     top?: { value: string; share: number }[];
+    /** kivi profile_table figures of feature columns, absent where undefined: numeric shape and
+     *  tails, the most frequent number, and with a target the bad rate of the missing rows and
+     *  the separation (KS, signed Gini) of the raw values. */
+    p01?: number;
+    p99?: number;
+    skewness?: number;
+    kurtosis?: number;
+    cv?: number;
+    mode?: number;
+    mode_share?: number;
+    missing_bad_rate?: number;
+    missing_lift?: number;
+    ks?: number;
+    gini?: number;
   };
 }
 
@@ -205,7 +221,21 @@ export interface Preview {
   total: number;
 }
 
-export type BinMethod = "quantile" | "uniform" | "chimerge" | "tree" | "monotonic" | "manual" | "category" | "ordinal";
+export type BinMethod =
+  | "quantile"
+  | "uniform"
+  | "chimerge"
+  | "tree"
+  | "monotonic"
+  | "optimal"
+  | "ks"
+  | "manual"
+  | "category"
+  | "risk_groups"
+  | "ordinal";
+
+/** WOE shapes: monotonic binning takes the first three, optimal and ordinal binning all six. */
+export type BinDirection = "auto" | "increasing" | "decreasing" | "u_shaped" | "inverted_u" | "any";
 
 export interface BinSpec {
   method: BinMethod;
@@ -213,10 +243,14 @@ export interface BinSpec {
   cuts: number[];
   special: number[];
   min_bin_share: number;
-  direction: "auto" | "increasing" | "decreasing";
+  direction: BinDirection;
   alpha?: number | null;
   /** Ordinal: the levels from first to last; observed levels left out keep a bin each. */
   order?: string[];
+  /** Category and risk grouping: labels (such as "unknown") that keep a bin each. */
+  special_labels?: string[];
+  /** Missing values join the bin of this value instead of a bin of their own. */
+  missing_as?: number | string | null;
 }
 
 export interface CategoryLevel {
@@ -250,6 +284,8 @@ export interface RuleBin {
   bad_rate: number | null;
   woe: number;
   iv: number;
+  /** This bin also holds the missing values (the spec's missing_as). */
+  with_missing?: boolean;
 }
 
 export interface BinningResult {

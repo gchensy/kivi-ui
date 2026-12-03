@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 from conftest import loan_frame, upload
 from sqlalchemy import func, select
@@ -342,3 +343,51 @@ def test_indicators_require_sign_in(anon, ana, dataset):
         anon.delete(url),
     ):
         assert response.status_code == 401 and response.json()["code"] == "unauthenticated"
+
+
+def test_risk_groups_special_labels_and_missing_through_the_api(ana, dataset):
+    city = create(ana, dataset, "city").json()
+    url = f"{API}/{city['id']}/binning"
+    spec = {"method": "risk_groups", "bins": 2, "min_bin_share": 0.05, "special_labels": ["east"]}
+    got = ana.post(url, json=spec)
+    assert got.status_code == 200, got.json()
+    body = got.json()
+    assert body["rule"]["special_levels"] == ["east"]
+    assert {b["code"]: b["kind"] for b in body["bins"]}["c:east"] == "special"
+    # Missing cities join the "south" group instead of a missing bin.
+    joined = ana.post(url, json={"method": "category", "missing_as": "south"}).json()
+    assert "missing" not in {b["code"] for b in joined["bins"]}
+    assert [b["code"] for b in joined["bins"] if b.get("with_missing")] == ["c:south"]
+    # A value the labelled rows lack sends missing cities where that value goes: "other".
+    unseen = ana.post(url, json={"method": "category", "missing_as": "west"}).json()
+    assert [b["code"] for b in unseen["bins"] if b.get("with_missing")] == ["other"]
+    # A risk-grouping scheme keeps its method, for the list and for reopening the workbench.
+    saved = ana.post(f"{API}/{city['id']}/schemes", json={"name": "risk", "spec": spec})
+    assert saved.status_code == 201, saved.json()
+    assert (saved.json()["method"], saved.json()["spec"]["method"]) == ("risk_groups", "risk_groups")
+    income = create(ana, dataset, "income").json()
+    optimal = ana.post(f"{API}/{income['id']}/binning", json={"method": "optimal", "direction": "u_shaped"})
+    assert optimal.status_code == 200, optimal.json()
+    mismatch = ana.post(f"{API}/{income['id']}/binning", json={"method": "risk_groups"})
+    assert mismatch.status_code == 400 and mismatch.json()["code"] == "method_mismatch"
+    # Screening bins every column with one spec, so risk grouping (category only) is refused.
+    screen = ana.post(f"/api/v1/datasets/{dataset['id']}/screening", json={"method": "risk_groups"})
+    assert screen.status_code == 422 and screen.json()["code"] == "ordinal_screening"
+
+
+def test_levels_count_unlabelled_rows_and_ride_along_errors(ana):
+    frame = loan_frame()
+    # "west" occurs only in rows without a label: it must still be offered for ordering.
+    unlabelled = frame.index % 7 == 0
+    frame.loc[unlabelled, "city"] = "west"
+    frame["target"] = frame.target.astype("Int64")
+    frame.loc[unlabelled, "target"] = pd.NA
+    dataset = upload(ana, frame.to_csv(index=False).encode(), name="partial labels").json()
+    city = create(ana, dataset, "city").json()
+    url = f"{API}/{city['id']}/binning"
+    levels = ana.post(url, json={"method": "category"}).json()["levels"]
+    assert {"value": "west", "count": int(unlabelled.sum())} in levels
+    # An order that no longer matches the data still returns the levels, to fix it with.
+    stale = ana.post(url, json={"method": "ordinal", "order": ["gone", "missing-too"]})
+    assert stale.status_code == 400 and stale.json()["code"] == "ordinal_levels"
+    assert stale.json()["detail"]["levels"] == levels

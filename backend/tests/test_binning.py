@@ -341,3 +341,111 @@ def test_observed_levels_count_each_value(bank):
         {"value": "unknown", "count": 187},
     ]
     assert observed_levels(pd.Series([f"v{i}" for i in range(61)])) == []
+
+
+# ---- Optimal and KS edges, risk groups, special labels, missing values joining a bin -------------
+
+
+def test_optimal_and_ks_edges_are_kivis():
+    from kivi.binning import ks_edges, optimal_edges
+
+    frame = load_bank()
+    y = frame.target
+    for direction in ("auto", "u_shaped", "any"):
+        spec = BinSpec(method="optimal", bins=5, min_bin_share=0.05, direction=direction)
+        rule, _ = fit(frame.age, y, spec, "numeric")
+        edges = optimal_edges(frame.age, y, max_bins=5, min_bin_share=0.05, trend=direction)
+        assert rule.cuts == [float(e) for e in edges[1:-1]], direction
+    # Age is riskier at both ends: a U-shape separates better than any monotonic binning.
+    u = report(fit(frame.age, y, BinSpec(method="optimal", direction="u_shaped"), "numeric")[0], frame.age, y)
+    auto = report(fit(frame.age, y, BinSpec(method="optimal"), "numeric")[0], frame.age, y)
+    assert u["iv"] > auto["iv"] and u["trend"] == "valley"
+    rule, _ = fit(frame.balance, y, BinSpec(method="ks", bins=4, min_bin_share=0.05, special=[0]), "numeric")
+    edges = ks_edges(frame.balance, y, max_bins=4, min_bin_share=0.05, special=[0])
+    assert rule.cuts == [float(e) for e in edges[1:-1]] and rule.special == [0.0]
+
+
+def test_monotonic_takes_only_monotonic_directions():
+    for direction in ("u_shaped", "inverted_u", "any"):
+        with pytest.raises(ValidationError):
+            BinSpec(method="monotonic", direction=direction)
+    assert BinSpec(method="optimal", direction="inverted_u").direction == "inverted_u"
+
+
+def test_risk_groups_are_kivis_chimerge_groups_with_special_labels():
+    from kivi.binning import chimerge_groups
+
+    frame = load_bank()
+    spec = BinSpec(method="risk_groups", bins=4, min_bin_share=0.05, special_labels=[" unknown ", "nope"])
+    assert spec.special_labels == ["unknown", "nope"]
+    rule, _ = fit(frame.job, frame.target, spec, "category")
+    job = frame.job.astype("string")
+    options = {"max_groups": 4, "alpha": 0.05, "min_group_share": 0.05, "special": ["unknown"]}
+    expected = chimerge_groups(job, frame.target, **options)
+    assert rule.levels == {str(k): f"c:{v}" for k, v in expected.items()}
+    # A special label that doesn't occur is dropped; the one that does keeps its own bin.
+    assert rule.special_levels == ["unknown"]
+    result = report(rule, frame.job, frame.target)
+    kinds = {b["code"]: b["kind"] for b in result["bins"]}
+    assert kinds.pop("c:unknown") == "special" and set(kinds.values()) == {"category"}
+    assert len(kinds) <= 4 and result["trend"] == "unordered"
+    with pytest.raises(BinningError) as error:
+        fit(frame.age, frame.target, spec, "numeric")
+    assert error.value.code == "method_mismatch"
+
+
+def test_category_special_labels_keep_a_bin_even_when_rare(levels):
+    values, target = levels
+    # "e" is 1% of the rows: without the special label it merges into "other".
+    plain, _ = fit(values, target, BinSpec(method="category", min_bin_share=0.05), "category")
+    assert plain.levels["e"] == "other"
+    spec = BinSpec(method="category", min_bin_share=0.05, special_labels=["e"])
+    rule, _ = fit(values, target, spec, "category")
+    assert rule.levels["e"] == "c:e" and rule.levels["d"] == "other"
+    assert rule.describe("c:e") == {"kind": "special", "value": "e"}
+    assert rule.describe("c:a") == {"kind": "category", "value": "a"}
+    # Special labels only apply to category grouping.
+    assert BinSpec(method="quantile", special_labels=["e"]).special_labels == []
+
+
+def test_missing_values_join_the_bin_of_a_value(sample, levels):
+    values, target = sample
+    rule, _ = fit(values, target, BinSpec(method="quantile", bins=4, missing_as=50), "numeric")
+    assert rule.missing_as == 50.0
+    groups = rule.assign(values)
+    assert "missing" not in set(groups)
+    assert (groups[values.isna()] == rule.assign(pd.Series([50.0])).iloc[0]).all()
+    result = report(rule, values, target)
+    joined = [b for b in result["bins"] if b.get("with_missing")]
+    assert len(joined) == 1 and joined[0]["code"] == rule.assign(pd.Series([50.0])).iloc[0]
+    assert sum(b["count"] for b in result["bins"]) == len(values)
+    # The edges are fitted without the missing values, as without missing_as.
+    assert rule.cuts == fit(values, target, BinSpec(method="quantile", bins=4), "numeric")[0].cuts
+    assert Rule.from_dict(json.loads(json.dumps(rule.to_dict()))) == rule
+
+    cats, y = levels
+    rule, _ = fit(cats, y, BinSpec(method="category", min_bin_share=0.05, missing_as="b"), "category")
+    assert (rule.assign(cats)[cats.isna()] == "c:b").all() and rule.to_dict()["missing_as"] == "b"
+    # A label the rule doesn't group (say one seen only in unlabelled rows) sends them to "other".
+    rule, _ = fit(cats, y, BinSpec(method="category", min_bin_share=0.05, missing_as="zz"), "category")
+    assert (rule.assign(cats)[cats.isna()] == "other").all()
+    # A whole number sent as a JSON number names the label "1", not "1.0".
+    numbered = cats.map({"a": "1", "b": "2", "c": "3", "d": "4", "e": "5"})
+    rule, _ = fit(numbered, y, BinSpec(method="category", missing_as=1), "category")
+    assert rule.missing_as == "1" and (rule.assign(numbered)[numbered.isna()] == "c:1").all()
+    # A numeric rule needs a finite number, however it is sent.
+    for bad in ("abc", "nan", "inf", "-1e999"):
+        with pytest.raises(BinningError) as error:
+            fit(values, target, BinSpec(method="quantile", missing_as=bad), "numeric")
+        assert error.value.code == "missing_as_invalid", bad
+    with pytest.raises(ValidationError):
+        BinSpec(method="quantile", missing_as=float("inf"))
+
+
+def test_older_rules_without_the_new_keys_round_trip_unchanged():
+    old = {"kind": "category", "cuts": [], "special": [], "levels": {"a": "c:a", "b": "other"}}
+    rule = Rule.from_dict(old)
+    assert (rule.special_levels, rule.missing_as) == ([], None) and rule.to_dict() == old
+    numeric = {"kind": "numeric", "cuts": [1.5], "special": [-1.0], "levels": {}}
+    assert Rule.from_dict(numeric).to_dict() == numeric
+    assert Rule.from_dict(numeric).assign(pd.Series([None, 0, 2])).tolist() == ["missing", "b0", "b1"]

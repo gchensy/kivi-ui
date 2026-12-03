@@ -17,19 +17,28 @@ from kivi.monitoring import information_table
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..analytics import binning, metrics
+from ..analytics import binning, grades, metrics
 from ..analytics.training import score_frame
 from ..data import store
 from ..models import Dataset, DecisionLog, Indicator, ModelVersion, Monitor, StrategyVersion
 from ..rules.dsl import Definition
 from .schedule import zone
 
-KINDS = ("indicator_psi", "indicator_iv", "score_psi", "model_ks", "approval_rate", "rule_hit_rate")
+KINDS = (
+    "indicator_psi",
+    "indicator_iv",
+    "score_psi",
+    "model_ks",
+    "calibration",
+    "approval_rate",
+    "rule_hit_rate",
+)
 TARGET = {
     "indicator_psi": "model_or_indicators",
     "indicator_iv": "model_or_indicators",
     "score_psi": "model",
     "model_ks": "model",
+    "calibration": "model",
     "approval_rate": "strategy",
     "rule_hit_rate": "strategy",
 }
@@ -41,10 +50,14 @@ DEFAULT_THRESHOLDS = {
     "indicator_iv": {"warn": 0.40, "alert": 0.60},
     "score_psi": {"warn": 0.10, "alert": 0.25},
     "model_ks": {"warn": 0.10, "alert": 0.20},  # relative KS drop against the reference period
+    # Actual bads over the bads the model expected, minus 1, either way: 0.2 is 20% off.
+    "calibration": {"warn": 0.20, "alert": 0.40},
     "approval_rate": {"warn": 0.05, "alert": 0.10},  # absolute change, either direction
     "rule_hit_rate": {"warn": 0.05, "alert": 0.10},
 }
 SHIFT_KINDS = {"approval_rate", "rule_hit_rate"}
+# Kinds whose value can be off either way: the level compares its size.
+TWO_SIDED = SHIFT_KINDS | {"calibration"}
 
 
 class CheckError(Exception):
@@ -64,7 +77,7 @@ class Outcome:
 def level_of(kind: str, value: float | None, thresholds: dict[str, float]) -> str:
     if value is None:
         return "normal"
-    v = abs(value) if kind in SHIFT_KINDS else value
+    v = abs(value) if kind in TWO_SIDED else value
     return "alert" if v >= thresholds["alert"] else "warn" if v >= thresholds["warn"] else "normal"
 
 
@@ -151,7 +164,9 @@ def _model_inputs(dataset: Dataset, result: dict[str, Any]) -> dict[str, str]:
     return columns
 
 
-def _scored(db: Session, monitor: Monitor, labels: bool = False):
+def _scored(db: Session, monitor: Monitor, labels: bool = False, reference: bool = True):
+    """The online version's scores on the monitor's dataset; with `reference`, also the months of
+    the baseline period (checks that compare with no baseline skip it, and its validation)."""
     version = online_version(db, monitor)
     dataset = monitor.dataset
     if dataset is None:
@@ -162,9 +177,9 @@ def _scored(db: Session, monitor: Monitor, labels: bool = False):
     scored = score_frame(version.result, x)
     trained = version.result.get("evaluation", {}).get("train", {}).get("period")
     default = trained if version.dataset_id == dataset.id else None
-    reference = _reference(months, monitor.params, default)
+    baseline = _reference(months, monitor.params, default) if reference else []
     model = {"code": monitor.model.code, "version": version.version, "version_id": str(version.id)}
-    return frame, months, y, scored, reference, model, version
+    return frame, months, y, scored, baseline, model, version
 
 
 def score_psi(db: Session, monitor: Monitor) -> Outcome:
@@ -621,11 +636,74 @@ def rule_hit_rate(db: Session, monitor: Monitor, now: datetime | None = None) ->
     )
 
 
+def calibration(db: Session, monitor: Monitor) -> Outcome:
+    """Whether the online version's PDs still match the bads that happen.
+
+    Each month's window pools the last ``window_months`` labelled months up to it, as the IV check
+    does, since one month holds too few bads. The headline is the latest window's actual bads over
+    the bads its PDs expected, minus 1: +0.25 means a quarter more bads than predicted, the model
+    underestimates risk; negative means it overestimates. The detail adds the window's
+    master-scale grades, each grade's PD tested against its bad rate (Jeffreys), and the
+    Hosmer-Lemeshow test of the grades together.
+    """
+    frame, months, y, scored, _, model, _ = _scored(db, monitor, labels=True, reference=False)
+    known = y.notna()
+    labelled = sorted(frame.loc[known, "_month"].unique())
+    if not labelled:
+        raise CheckError("no_labels", "The dataset has no known outcomes")
+    window = int(monitor.params.get("window_months") or 3)
+    probability = scored["probability"]
+
+    def span(month: str) -> list[str]:
+        return [m for m in labelled if m <= month][-window:]
+
+    def totals(rows: pd.Series) -> dict[str, Any]:
+        actual, expected = float(y[rows].sum()), float(probability[rows].sum())
+        return {
+            "labelled": int(rows.sum()),
+            "actual": int(actual),
+            "expected": _r(expected, 2),
+            "bad_rate": _r(actual / rows.sum()) if rows.sum() else None,
+            "mean_pd": _r(probability[rows].mean()) if rows.sum() else None,
+            "value": _r(actual / expected - 1) if expected > 0 else None,
+        }
+
+    series = []
+    for m in months:
+        part = frame["_month"] == m
+        entry: dict[str, Any] = {"period": m, "rows": int(part.sum()), "value": None}
+        months_in = span(m) if m in labelled else []
+        # The first months of a sample have short windows; leave them out unless nothing longer exists.
+        if months_in and (len(months_in) == window or m == labelled[-1]):
+            entry |= totals(frame["_month"].isin(months_in) & known)
+            entry["window"] = [months_in[0], months_in[-1]]
+        series.append(entry)
+
+    current = span(labelled[-1])
+    rows = frame["_month"].isin(current) & known
+    latest = totals(rows)
+    table = grades.grade_table(probability[rows], y[rows].astype(int))
+    return Outcome(
+        latest["value"],
+        {
+            "model": model,
+            "period": current[-1],
+            "window": [current[0], current[-1]],
+            "window_months": window,
+            **latest,
+            "grades": table,
+            "hosmer_lemeshow": grades.hosmer_lemeshow_test(table),
+            "series": series,
+        },
+    )
+
+
 CHECKS = {
     "indicator_psi": indicator_psi,
     "indicator_iv": indicator_iv,
     "score_psi": score_psi,
     "model_ks": model_ks,
+    "calibration": calibration,
     "approval_rate": approval_rate,
     "rule_hit_rate": rule_hit_rate,
 }

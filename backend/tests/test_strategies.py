@@ -17,6 +17,7 @@ from sqlalchemy import func, select, update
 
 from kivi_ui import jobs
 from kivi_ui.analytics import binning
+from kivi_ui.analytics.grades import grades
 from kivi_ui.config import get_settings
 from kivi_ui.data import store
 from kivi_ui.demo import (
@@ -1059,6 +1060,7 @@ def test_decide_matches_the_console(users, retail_model, lists, token, db):
         assert isinstance(got["scores"]["RETAIL_APP"]["score"], int)
         assert 0 < got["scores"]["RETAIL_APP"]["probability"] < 1
         assert got["scores"]["RETAIL_APP"]["reasons"] == expected_reasons(result, record), record
+        assert got["scores"]["RETAIL_APP"]["grade"] == grades([got["scores"]["RETAIL_APP"]["probability"]])[0]
         log = db.scalar(select(DecisionLog).where(DecisionLog.request_id == got["request_id"]))
         assert log.scores == got["scores"]  # logged with the reasons, so a replay returns them
         decisions.add(got["decision"])

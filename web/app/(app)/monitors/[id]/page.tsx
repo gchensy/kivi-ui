@@ -12,7 +12,7 @@ import { toast } from "@/components/base/toast/toast";
 import { STATUS_CHIP } from "@/components/kivi/alerts-list";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
-import { ApprovalTrendChart, RuleShiftChart, RunHistoryChart } from "@/components/kivi/charts/monitoring";
+import { ApprovalTrendChart, CalibrationChart, RuleShiftChart, RunHistoryChart } from "@/components/kivi/charts/monitoring";
 import { DiscriminationChart, HeatmapScale, IvScale, ivDropClass, PsiBars, PsiHeatmap } from "@/components/kivi/charts/stability";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
@@ -193,6 +193,98 @@ function LatestResult({ monitor, run }: { monitor: MonitorDetail; run: MonitorRu
             />
           }
         />
+      </div>
+    );
+  }
+  if (monitor.kind === "calibration") {
+    const window = d.window ? `${i18n.month(d.window[0], true)} – ${i18n.month(d.window[1], true)}` : period;
+    const hl = d.hosmer_lemeshow;
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Tile
+            label={`${t("mon.actualBads")} / ${t("mon.expectedBads")}`}
+            value={`${i18n.num(d.actual ?? null)} / ${i18n.num(d.expected ?? null, { maximumFractionDigits: 1 })}`}
+            caption={`${t("mon.observedRate")} ${i18n.pct(d.bad_rate ?? null, 2)} · ${t("mon.meanPd")} ${i18n.pct(d.mean_pd ?? null, 2)}`}
+          />
+          <Tile
+            label={t("mon.valueLabel.calibration")}
+            value={formatValue("calibration", run.value, i18n)}
+            caption={`± ${formatThreshold("calibration", th.warn, i18n)} / ± ${formatThreshold("calibration", th.alert, i18n)}`}
+          />
+          <Tile
+            label={t("mon.hosmerLemeshow")}
+            value={hl ? String(hl.p_value) : "—"}
+            caption={hl ? t("mon.hlHint", { groups: hl.groups }) : undefined}
+          />
+        </div>
+        <ChartPanel
+          title={t("mon.calibrationTrend")}
+          description={t("mon.calibrationTrendDesc", { n: d.window_months ?? 3 })}
+          legend={
+            <Legend
+              items={[
+                { label: t("mon.observedRate"), color: "var(--viz-2)", shape: "line" },
+                { label: t("mon.meanPd"), color: "var(--viz-1)", shape: "dash" },
+              ]}
+            />
+          }
+          chartClassName="h-[240px]"
+          chart={<CalibrationChart series={series} />}
+          table={
+            <DataTable
+              columns={[
+                { key: "window", label: t("mon.current") },
+                { key: "actual", label: t("mon.actualBads"), align: "end" },
+                { key: "expected", label: t("mon.expectedBads"), align: "end" },
+                { key: "rate", label: t("mon.observedRate"), align: "end" },
+                { key: "pd", label: t("mon.meanPd"), align: "end" },
+                { key: "value", label: t("mon.valueLabel.calibration"), align: "end" },
+              ]}
+              rows={series
+                .filter((s) => s.value !== null && s.window)
+                .map((s) => ({
+                  key: s.period,
+                  cells: {
+                    window: `${i18n.month(s.window![0], true)} – ${i18n.month(s.window![1], true)}`,
+                    actual: i18n.num(s.actual ?? null),
+                    expected: i18n.num(s.expected ?? null, { maximumFractionDigits: 1 }),
+                    rate: i18n.pct(s.bad_rate ?? null, 2),
+                    pd: i18n.pct(s.mean_pd ?? null, 2),
+                    value: formatValue("calibration", s.value, i18n),
+                  },
+                }))}
+            />
+          }
+        />
+        <Panel title={t("mon.calibrationGrades")} description={t("mon.calibrationDesc", { n: d.window_months ?? 3, window })}>
+          <DataTable
+            columns={[
+              { key: "grade", label: t("mdl.grades.grade") },
+              { key: "pd", label: t("mdl.grades.pd"), align: "end" },
+              { key: "count", label: t("mdl.grades.count"), align: "end" },
+              { key: "rate", label: t("mdl.grades.badRate"), align: "end" },
+              { key: "mean", label: t("mdl.grades.meanPd"), align: "end" },
+              { key: "p", label: t("mdl.grades.jeffreys"), align: "end" },
+            ]}
+            rows={(d.grades ?? []).map((g) => ({
+              key: g.grade,
+              cells: {
+                grade: (
+                  <span className="flex items-center gap-2">
+                    <span className="font-semibold">{g.grade}</span>
+                    {g.underestimated && <Chip variant="subtle" color="rose">{t("mdl.grades.underestimated")}</Chip>}
+                  </span>
+                ),
+                pd: i18n.pct(g.pd, 2),
+                count: i18n.num(g.count),
+                rate: i18n.pct(g.bad_rate, 2),
+                mean: i18n.pct(g.mean_probability, 2),
+                p: g.p_value === null ? "—" : String(g.p_value),
+              },
+            }))}
+          />
+        </Panel>
       </div>
     );
   }

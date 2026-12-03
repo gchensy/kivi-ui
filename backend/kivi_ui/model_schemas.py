@@ -79,6 +79,18 @@ class CutoffIn(BaseModel):
     loss: str | None = Field(None, max_length=128)
 
 
+class CompareIn(BaseModel):
+    """DeLong's comparison of a version's AUC with a baseline's on the same labelled rows."""
+
+    against: uuid.UUID | None = Field(
+        None, description="The baseline version, of any model; default: this model's online version"
+    )
+    dataset_id: uuid.UUID | None = Field(None, description="Default: the version's training dataset")
+    start: Month = None
+    end: Month = None
+    level: float = Field(0.95, ge=0.8, le=0.99, description="Confidence level of every interval")
+
+
 class JobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -175,3 +187,11 @@ class ModelOut(BaseModel):
 
 class ModelDetail(ModelOut):
     versions: list[VersionSummary]
+
+
+class GradesIn(BaseModel):
+    """The master-scale grades of a version's scores on a labelled sample."""
+
+    dataset_id: uuid.UUID | None = Field(None, description="Default: the version's training dataset")
+    start: Month = None
+    end: Month = None

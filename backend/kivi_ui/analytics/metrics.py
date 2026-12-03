@@ -4,6 +4,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from kivi.metrics import roc_auc_interval
 from kivi.stability import psi_table
 from sklearn.metrics import roc_auc_score, roc_curve
 
@@ -25,14 +26,26 @@ def to_score(probability: np.ndarray, factor: float, offset: float) -> np.ndarra
     return np.round(offset + factor * np.log((1 - p) / p))
 
 
-def roc(target: pd.Series, risk: np.ndarray, points: int = 41) -> dict[str, Any]:
-    """AUC, KS, Gini and a resampled ROC curve; `risk` grows with the event probability."""
+def roc(target: pd.Series, risk: np.ndarray, points: int = 41, level: float = 0.95) -> dict[str, Any]:
+    """AUC with its DeLong standard error and interval at `level`, KS, Gini and a resampled ROC
+    curve; `risk` grows with the event probability.
+
+    kivi's interval needs two events and two non-events: with fewer, its keys are None.
+    """
     fpr, tpr, _ = roc_curve(target, risk)
     grid = np.linspace(0, 1, points)
     curve = np.interp(grid, fpr, tpr)
     auc = roc_auc_score(target, risk)
+    try:
+        interval = roc_auc_interval(np.asarray(risk, dtype=float), np.asarray(target), level=level).loc["auc"]
+        se, lower, upper = _f(interval.se, 6), _f(interval.lower), _f(interval.upper)
+    except ValueError:
+        se = lower = upper = None
     return {
         "auc": _f(auc),
+        "auc_se": se,
+        "auc_lower": lower,
+        "auc_upper": upper,
         "ks": _f(np.max(tpr - fpr)),
         "gini": _f(2 * auc - 1),
         "curve": [{"fpr": _f(x, 3), "tpr": _f(y, 4)} for x, y in zip(grid, curve, strict=True)],

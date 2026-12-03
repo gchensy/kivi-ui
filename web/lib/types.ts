@@ -429,12 +429,20 @@ export interface ModelFeature {
   bins: (RuleBin & { points: number })[];
 }
 
+/** A split's ROC with the AUC's DeLong standard error and 95% interval (kivi roc_auc_interval).
+ *  Versions trained before the interval was kept lack them; a class with fewer than two rows gives null. */
+export interface SplitRoc extends Roc {
+  auc_se?: number | null;
+  auc_lower?: number | null;
+  auc_upper?: number | null;
+}
+
 export interface SplitEvaluation {
   rows: number;
   bad: number;
   bad_rate: number;
   period?: [string, string] | null;
-  roc?: Roc;
+  roc?: SplitRoc;
   bands: Band[];
   psi?: number;
 }
@@ -498,6 +506,34 @@ export interface CutoffCurrent {
   simple: boolean;
 }
 
+export interface GradesResult {
+  model: { code: string; version: number };
+  dataset: { id: string; name: string };
+  start: string | null;
+  end: string | null;
+  months: string[];
+  periods: { train?: [string, string]; oot?: [string, string] };
+  rows: number;
+  bad: number;
+  bad_rate: number;
+  unlabelled: number;
+  significance: number;
+  grades: {
+    grade: string;
+    lower: number;
+    pd: number;
+    upper: number;
+    count: number;
+    share: number | null;
+    bad: number;
+    bad_rate: number | null;
+    mean_probability: number | null;
+    /** Jeffreys test of the grade's PD: small means the PD underestimates the grade's risk. */
+    p_value: number | null;
+    underestimated: boolean;
+  }[];
+}
+
 export interface CutoffResult {
   model: { code: string; version: number };
   dataset: { id: string; name: string };
@@ -516,6 +552,54 @@ export interface CutoffResult {
   cutoffs: CutoffRow[];
   current: CutoffCurrent[];
   best_profit: number | null;
+}
+
+/** One side of a comparison: a version, of any model, scored on the shared rows. */
+export interface CompareSide {
+  id: string;
+  model_id: string;
+  code: string;
+  name: string;
+  name_en: string | null;
+  version: number;
+  status: VersionStatus;
+  auc: number;
+  /** DeLong standard error and interval of the AUC at the comparison's level. */
+  auc_se: number;
+  auc_lower: number;
+  auc_upper: number;
+  gini: number;
+  ks: number;
+}
+
+/** DeLong's test of a version (`version`, kivi's `new`) against a `baseline` (kivi's `current`). */
+export interface CompareResult {
+  level: number;
+  dataset: { id: string; name: string };
+  start: string | null;
+  end: string | null;
+  months: string[];
+  /** Month ranges of the version's training split, only on its training dataset. */
+  periods: Partial<Record<"train" | "oot", [string, string]>>;
+  rows: number;
+  bad: number;
+  bad_rate: number;
+  unlabelled: number;
+  baseline: CompareSide;
+  version: CompareSide;
+  delong: {
+    /** The version's AUC minus the baseline's. */
+    difference: number;
+    se: number;
+    lower: number;
+    upper: number;
+    /** null when the standard error is 0. */
+    z: number | null;
+    /** null when both versions order every pair alike. */
+    p_value: number | null;
+  };
+  /** The interval of the difference lies above 0, below 0, or covers it. */
+  verdict: "better" | "worse" | "same";
 }
 
 export interface RiskModel {
@@ -694,10 +778,12 @@ export interface ScoreReason {
   cost: number;
 }
 
-/** One model's output in a decision; reasons come with decisions made since reason codes were added. */
+/** One model's output in a decision; reasons and grades come with decisions made since they were added. */
 export interface ModelScore {
   score: number;
   probability: number;
+  /** Master-scale grade of the probability, "A" (best) to "H". */
+  grade?: string;
   reasons?: ScoreReason[];
 }
 
@@ -830,7 +916,7 @@ export interface DecisionDetail extends DecisionRow {
 
 // ---- P5: monitors, alerts, overview ----------------------------------------------------------
 
-export type MonitorKind = "indicator_psi" | "indicator_iv" | "score_psi" | "model_ks" | "approval_rate" | "rule_hit_rate";
+export type MonitorKind = "indicator_psi" | "indicator_iv" | "score_psi" | "model_ks" | "calibration" | "approval_rate" | "rule_hit_rate";
 export type MonitorLevel = "normal" | "warn" | "alert" | "error";
 export type AlertStatus = "open" | "acknowledged" | "resolved";
 export type Freq = "hourly" | "daily" | "weekly" | "manual";
@@ -859,8 +945,12 @@ export interface SeriesPoint {
   labelled?: number;
   bad_rate?: number | null;
   mean_score?: number | null;
-  /** indicator_iv: the labelled months pooled into this month's IV. */
+  /** indicator_iv and calibration: the labelled months pooled into this month's value. */
   window?: [string, string];
+  /** calibration: bads that happened, bads the PDs expected, and the window's mean PD. */
+  actual?: number;
+  expected?: number;
+  mean_pd?: number | null;
   pass?: number;
   review?: number;
   reject?: number;
@@ -908,6 +998,13 @@ export interface RunFacts {
   skipped?: { code: string; name: string; name_en: string | null; reason: "missing_column" | "no_scheme" | "deleted" | "low_iv"; reference?: number | null }[];
   window?: [string, string];
   window_size?: number;
+  /** calibration: the latest window's totals, master-scale grades and Hosmer-Lemeshow test. */
+  actual?: number;
+  expected?: number;
+  bad_rate?: number | null;
+  mean_pd?: number | null;
+  grades?: GradesResult["grades"];
+  hosmer_lemeshow?: { statistic: number; p_value: number; groups: number } | null;
   window_months?: number;
   reference_windows?: number;
   min_iv?: number;

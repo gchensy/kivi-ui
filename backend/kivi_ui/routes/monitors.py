@@ -30,7 +30,7 @@ from ..monitoring.service import _event, run_monitor
 from .datasets import ensure_owner
 
 router = APIRouter(tags=["monitoring"])
-MODEL_KINDS = {"score_psi", "model_ks"}
+MODEL_KINDS = {"score_psi", "model_ks", "calibration"}
 INDICATOR_KINDS = {"indicator_psi", "indicator_iv"}
 STRATEGY_KINDS = {"approval_rate", "rule_hit_rate"}
 

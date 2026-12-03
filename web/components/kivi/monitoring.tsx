@@ -6,6 +6,7 @@ import {
   RiGitBranchLine,
   RiLineChartLine,
   RiPulseLine,
+  RiPercentLine,
   RiScales3Line,
   type RemixiconComponentType,
 } from "@remixicon/react";
@@ -19,9 +20,11 @@ import { STATUS_COLOR, type StatusLevel } from "./status";
 type I18n = ReturnType<typeof useI18n>;
 type Thresholds = { warn: number; alert: number };
 
-export const KINDS: MonitorKind[] = ["score_psi", "indicator_psi", "indicator_iv", "model_ks", "approval_rate", "rule_hit_rate"];
+export const KINDS: MonitorKind[] = ["score_psi", "indicator_psi", "indicator_iv", "model_ks", "calibration", "approval_rate", "rule_hit_rate"];
 export const SHIFT_KINDS = new Set<MonitorKind>(["approval_rate", "rule_hit_rate"]);
-export const MODEL_KINDS = new Set<MonitorKind>(["score_psi", "model_ks", "indicator_psi", "indicator_iv"]);
+export const MODEL_KINDS = new Set<MonitorKind>(["score_psi", "model_ks", "indicator_psi", "indicator_iv", "calibration"]);
+/** Checks whose value can be off either way; the level compares its size. */
+export const TWO_SIDED = new Set<MonitorKind>([...SHIFT_KINDS, "calibration"]);
 /** Checks on model inputs or chosen indicators. */
 export const INDICATOR_KINDS = new Set<MonitorKind>(["indicator_psi", "indicator_iv"]);
 /** Checks whose value is a relative drop against the reference period (positive is worse). */
@@ -30,6 +33,7 @@ export const DROP_KINDS = new Set<MonitorKind>(["model_ks", "indicator_iv"]);
 export const KIND_ICON: Record<MonitorKind, RemixiconComponentType> = {
   indicator_psi: RiBarChartGroupedLine,
   indicator_iv: RiScales3Line,
+  calibration: RiPercentLine,
   score_psi: RiPulseLine,
   model_ks: RiLineChartLine,
   approval_rate: RiCheckDoubleLine,
@@ -39,7 +43,7 @@ export const KIND_ICON: Record<MonitorKind, RemixiconComponentType> = {
 /** Same rule as the API: shifts compare their absolute size; thresholds are inclusive. */
 export function levelFor(kind: MonitorKind, value: number | null | undefined, t: Thresholds): "normal" | "warn" | "alert" {
   if (value === null || value === undefined) return "normal";
-  const v = SHIFT_KINDS.has(kind) ? Math.abs(value) : value;
+  const v = TWO_SIDED.has(kind) ? Math.abs(value) : value;
   return v >= t.alert ? "alert" : v >= t.warn ? "warn" : "normal";
 }
 
@@ -56,7 +60,7 @@ export function formatValue(kind: MonitorKind, value: number | null | undefined,
   if (value === null || value === undefined) return "—";
   if (kind === "score_psi" || kind === "indicator_psi") return i18n.num(value, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   const sign = signed ? "exceptZero" : "auto";
-  if (DROP_KINDS.has(kind)) return i18n.num(displayValue(kind, value) * 100, { maximumFractionDigits: 1, signDisplay: sign }) + "%";
+  if (DROP_KINDS.has(kind) || kind === "calibration") return i18n.num(displayValue(kind, value) * 100, { maximumFractionDigits: 1, signDisplay: sign }) + "%";
   return `${i18n.num(value * 100, { maximumFractionDigits: 1, signDisplay: sign })} pp`;
 }
 

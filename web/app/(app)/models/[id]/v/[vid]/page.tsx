@@ -27,10 +27,12 @@ import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { Legend } from "@/components/kivi/charts/kit";
 import { CutoffChart } from "@/components/kivi/charts/cutoff";
+import { GradesPanel } from "@/components/kivi/model-grades";
 import { BandsChart, KsCurveChart, RocChart, SPLIT_COLOR, SPLIT_ORDER } from "@/components/kivi/charts/models";
 import { ConfirmDelete } from "@/components/kivi/confirm";
 import { FormError } from "@/components/kivi/form-error";
 import { Modal } from "@/components/kivi/modal";
+import { ModelCompare } from "@/components/kivi/model-compare";
 import { VersionStatusChip } from "@/components/kivi/model-status";
 import { ChartPanel, DataTable, MetricSwitch, Panel } from "@/components/kivi/panel";
 import { nextRuleCode } from "@/components/kivi/rules";
@@ -80,6 +82,11 @@ function SplitCard({ split, result }: { split: Split; result: TrainResult }) {
         <div className="flex flex-col">
           <span className="text-caption-1-medium text-text-tertiary">AUC</span>
           <span className="text-display-4-medium text-text-primary">{f3(e.roc?.auc)}</span>
+          {e.roc?.auc_lower != null && e.roc.auc_upper != null && (
+            <span className="text-caption-1-regular text-text-tertiary tabular-nums" title={t("mdl.aucInterval")}>
+              <span className="sr-only">{t("mdl.aucInterval")} </span>({f3(e.roc.auc_lower)}–{f3(e.roc.auc_upper)})
+            </span>
+          )}
         </div>
         <div className="flex flex-col">
           <span className="text-caption-1-medium text-text-tertiary">KS</span>
@@ -750,6 +757,7 @@ export default function VersionPage() {
           />
 
           <CutoffPanel version={version} />
+          <GradesPanel version={version} />
 
           <Panel
             title={t("mdl.coefficients")}
@@ -828,6 +836,8 @@ export default function VersionPage() {
               })}
             </div>
           </Panel>
+
+          <ModelCompare version={version} />
 
           <div className="grid gap-4 xl:grid-cols-5">
             <Panel

@@ -10,7 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .data_schemas import Person
 from .monitoring.schedule import Schedule
 
-Kind = Literal["indicator_psi", "indicator_iv", "score_psi", "model_ks", "approval_rate", "rule_hit_rate"]
+Kind = Literal[
+    "indicator_psi", "indicator_iv", "score_psi", "model_ks", "calibration", "approval_rate", "rule_hit_rate"
+]
 Level = Literal["normal", "warn", "alert", "error"]
 AlertStatus = Literal["open", "acknowledged", "resolved"]
 MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")

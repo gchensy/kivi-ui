@@ -2,8 +2,8 @@
 
 A strategy version holds ordered rules. Each rule has a condition tree of
 ``all``/``any`` groups over conditions ``{field, op, value}`` and a decision.
-Fields are request variables (``age``), model outputs (``model:RETAIL_APP.score``
-or ``.prob``) or anything else present in the evaluated data. Watchlist
+Fields are request variables (``age``), model outputs (``model:RETAIL_APP.score``,
+``.prob`` or the master-scale ``.grade``) or anything else present in the evaluated data. Watchlist
 membership uses ``in_list`` / ``not_in_list`` with a list code as the value.
 """
 
@@ -11,6 +11,8 @@ import re
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ..analytics.grades import GRADES
 
 Decision = Literal["pass", "review", "reject"]
 Op = Literal[
@@ -29,8 +31,10 @@ Op = Literal[
     "not_in_list",
 ]
 SEVERITY: dict[str, int] = {"pass": 0, "review": 1, "reject": 2}
-MODEL_FIELD = re.compile(r"^model:([A-Z][A-Z0-9_]{1,63})\.(score|prob)$")
+MODEL_FIELD = re.compile(r"^model:([A-Z][A-Z0-9_]{1,63})\.(score|prob|grade)$")
 NUMERIC_OPS = {"gt", "ge", "lt", "le"}
+# Grades are letters: an order comparison would turn them into numbers and never hit.
+GRADE_OPS = {"eq", "ne", "in", "not_in", "is_null", "not_null"}
 
 
 class Condition(BaseModel):
@@ -47,7 +51,9 @@ class Condition(BaseModel):
             code, _, output = self.field[6:].partition(".")
             self.field = f"model:{code.strip().upper()}.{output.strip().lower()}"
             if not MODEL_FIELD.match(self.field):
-                raise ValueError("model outputs look like model:CODE.score or model:CODE.prob")
+                raise ValueError("model outputs look like model:CODE.score, .prob or .grade")
+            if self.field.endswith(".grade"):
+                self._grade_values()
         op, value = self.op, self.value
         if op in NUMERIC_OPS and not isinstance(value, int | float):
             raise ValueError(f"{op} needs a number")
@@ -71,6 +77,19 @@ class Condition(BaseModel):
             low, high = sorted(float(v) for v in value)
             self.value = [low, high]
         return self
+
+    def _grade_values(self) -> None:
+        """A grade takes equality and membership only, with grades of the master scale ("a" is A)."""
+        if self.op not in GRADE_OPS:
+            raise ValueError(f"grades take {', '.join(sorted(GRADE_OPS))}, not {self.op}")
+        if self.op in ("is_null", "not_null"):
+            return
+        values = self.value if isinstance(self.value, list) else [self.value]
+        grades = [str(v).strip().upper() for v in values if v is not None]
+        unknown = [g for g in grades if g not in GRADES]
+        if unknown or not grades:
+            raise ValueError(f"grades are {', '.join(GRADES)}; got {', '.join(unknown) or 'nothing'}")
+        self.value = grades if isinstance(self.value, list) else grades[0]
 
 
 class Group(BaseModel):

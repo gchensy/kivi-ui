@@ -162,7 +162,8 @@ function ConditionRow({
   const i18n = useI18n();
   const { t } = i18n;
   const known = options?.fields.find((f) => f.name === condition.field);
-  const numeric = known ? known.dtype === "numeric" : condition.field.startsWith("model:");
+  // Before the field list loads, model scores and PDs count as numbers; grades are letters.
+  const numeric = known ? known.dtype === "numeric" : condition.field.startsWith("model:") && !condition.field.endsWith(".grade");
   const op = condition.op;
   // "age · less than · value", so a screen reader can tell the rows apart.
   const valueLabel = `${condition.field || t("stg.field")} · ${t(`stg.ops.${op}`)} · ${t("stg.value")}`;

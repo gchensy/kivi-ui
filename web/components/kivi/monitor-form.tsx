@@ -21,6 +21,7 @@ import { SelectField } from "./select-field";
 const DEFAULTS: Record<MonitorKind, { warn: number; alert: number }> = {
   indicator_psi: { warn: 0.1, alert: 0.25 },
   indicator_iv: { warn: 0.4, alert: 0.6 },
+  calibration: { warn: 0.2, alert: 0.4 },
   score_psi: { warn: 0.1, alert: 0.25 },
   model_ks: { warn: 0.1, alert: 0.2 },
   approval_rate: { warn: 0.05, alert: 0.1 },
@@ -110,9 +111,10 @@ export function MonitorFormModal({
     } else {
       // Indicators deleted since the monitor was saved are dropped rather than sent back.
       if (chooseIndicators) params.indicator_ids = [...picked].filter((id) => !indicators.data || indicators.data.items.some((i) => i.id === id));
-      if (refStart && refEnd) params.reference = { start: refStart, end: refEnd };
+      // Calibration compares each window with its own PDs, so it has no baseline period.
+      if (kind !== "calibration" && refStart && refEnd) params.reference = { start: refStart, end: refEnd };
       // An emptied box falls back to the server default rather than sending 0.
-      if (kind === "indicator_iv" && windowMonths.trim()) params.window_months = Number(windowMonths);
+      if ((kind === "indicator_iv" || kind === "calibration") && windowMonths.trim()) params.window_months = Number(windowMonths);
       if (kind === "indicator_iv" && minIv.trim()) params.min_iv = Number(minIv);
     }
     const body: Record<string, unknown> = {
@@ -219,8 +221,23 @@ export function MonitorFormModal({
             </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2">
-              <Input label={`${t("mon.reference")} · ${t("mon.referenceStart")}`} placeholder="2026-01" inputDir="ltr" value={refStart} onChange={setRefStart} hint={t("mon.referenceAuto")} />
-              <Input label={t("mon.referenceEnd")} placeholder="2026-06" inputDir="ltr" value={refEnd} onChange={setRefEnd} />
+              {kind !== "calibration" && (
+                <>
+                  <Input label={`${t("mon.reference")} · ${t("mon.referenceStart")}`} placeholder="2026-01" inputDir="ltr" value={refStart} onChange={setRefStart} hint={t("mon.referenceAuto")} />
+                  <Input label={t("mon.referenceEnd")} placeholder="2026-06" inputDir="ltr" value={refEnd} onChange={setRefEnd} />
+                </>
+              )}
+              {kind === "calibration" && (
+                <Input
+                  label={t("mon.windowMonths")}
+                  type="number"
+                  inputDir="ltr"
+                  value={windowMonths}
+                  onChange={setWindowMonths}
+                  hint={t("mon.calibrationWindowHint")}
+                  isInvalid={invalid.includes("params.window_months")}
+                />
+              )}
               {kind === "indicator_iv" && (
                 <>
                   <Input

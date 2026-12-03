@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from kivi_ui.analytics.grades import grades
 from kivi_ui.analytics.sample import FEATURES, simulate
 from kivi_ui.analytics.training import Candidate, TrainConfig, score_frame, train
 from kivi_ui.routes.indicators import default_spec
@@ -443,12 +444,17 @@ def test_model_outputs_score_the_online_version(sample, scorecard):
         rule("GREY", cond("model:SC.prob", "between", [quantile(0.2), quantile(0.45)]), decision="review"),
         ctx=ctx,
     )
-    assert list(result.outputs.columns) == ["model:SC.score", "model:SC.prob"]
+    assert list(result.outputs.columns) == ["model:SC.score", "model:SC.prob", "model:SC.grade"]
+    assert (result.outputs["model:SC.grade"] == grades(result.outputs["model:SC.prob"])).all()
     assert result.outputs["model:SC.score"].tolist() == expected.score.tolist()
     assert result.outputs["model:SC.prob"].tolist() == expected.probability.tolist()
     assert result.hits["LOW"].tolist() == (expected.score < cut).tolist()
     assert 0 < result.hits["LOW"].sum() < len(rows) and result.missing_fields == []
     assert set(result.decision) == {"pass", "review", "reject"}
+
+    # A rule on the grade declines exactly the rows graded G or H; grades are read in any case.
+    graded = run(rows, rule("RISKY", cond("model:SC.grade", "in", ["g", " H "])), ctx=ctx)
+    assert graded.hits["RISKY"].tolist() == expected.grade.isin(["G", "H"]).tolist()
 
     # Features are found by column, uploaded header or indicator code.
     renamed = copy.deepcopy(scorecard.result)
@@ -657,3 +663,19 @@ def test_swap_cells():
     assert table[("review", "review")] == (0, None)
     assert sum(rows for rows, _ in table.values()) == len(a)
     assert all(c["bad_rate"] is None for c in swap(a, b, None))
+
+
+def test_grade_conditions_take_grades_of_the_scale():
+    def field(op, value=None):
+        return define(rule("R", cond("model:sc.GRADE", op, value))).rules[0].when.items[0]
+
+    assert (field("eq", "d").field, field("eq", "d").value) == ("model:SC.grade", "D")
+    assert field("not_in", ["a", "B"]).value == ["A", "B"]
+    assert field("is_null").value is None
+    # Letters have no order the engine could compare, so such a rule would never hit: refuse it.
+    for op, value in [("ge", 6), ("lt", 3), ("between", [5, 8]), ("in_list", "BL_PHONE")]:
+        with pytest.raises(ValidationError, match="grades take"):
+            field(op, value)
+    for op, value in [("eq", "Z"), ("in", ["A", "AA"]), ("eq", 3), ("in", [None])]:
+        with pytest.raises(ValidationError, match="grades are"):
+            field(op, value)

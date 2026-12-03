@@ -291,3 +291,37 @@ def test_decline_threshold(op, value, threshold):
     declined = scores < value if op == "lt" else scores <= value
     assert cutoff.decline_threshold(op, value) == threshold
     assert np.array_equal(declined, scores < threshold)
+
+
+def test_grades_on_a_labelled_sample(setup, db):
+    from kivi_ui.analytics.grades import grade_table
+
+    url = f"{API}/model-versions/{setup.version['id']}/grades"
+    body = setup.ana.post(url, json={}).json()
+    _, x, y, _ = scored(db, setup.dataset, setup.version)
+    probability = score_frame(setup.version["result"], x)["probability"]
+    assert (body["rows"], body["bad"], body["unlabelled"]) == (len(y), int(y.sum()), 0)
+    assert body["grades"] == grade_table(probability, y)
+    assert [g["grade"] for g in body["grades"]] == list("ABCDEFGH")
+    assert body["periods"]["train"] and body["significance"] == 0.05
+
+    oot = setup.ana.post(url, json={"start": "2026-04", "end": "2026-06"}).json()
+    months = ["2026-04", "2026-05", "2026-06"]
+    _, x, y, _ = scored(db, setup.dataset, setup.version, months)
+    assert oot["grades"] == grade_table(score_frame(setup.version["result"], x)["probability"], y)
+    assert setup.ana.post(f"{API}/model-versions/{MISSING}/grades", json={}).status_code == 404
+
+
+def test_grades_need_labelled_rows_but_not_bads(setup, monkeypatch):
+    url = f"{API}/model-versions/{setup.version['id']}/grades"
+    # Every applicant good, as in recent months whose bads have not shown yet.
+    monkeypatch.setattr(store, "labels", lambda dataset, frame: pd.Series(0.0, index=frame.index))
+    body = setup.ana.post(url, json={}).json()
+    assert body["rows"] > 0 and body["bad"] == 0 and body["bad_rate"] == 0
+    used = [g for g in body["grades"] if g["count"]]
+    assert used and all(g["bad"] == 0 and g["p_value"] is not None and not g["underestimated"] for g in used)
+    # Cut-offs rank goods against bads, so they still need both.
+    assert run(setup.ana, setup.version).json()["code"] == "cutoff_labels"
+
+    monkeypatch.setattr(store, "labels", lambda dataset, frame: pd.Series(np.nan, index=frame.index))
+    assert setup.ana.post(url, json={}).json()["code"] == "no_labelled_rows"

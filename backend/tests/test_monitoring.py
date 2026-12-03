@@ -654,6 +654,57 @@ def test_indicator_iv_skips_weak_indicators_and_needs_labels(users, model, db):
     assert failure(ana, monitor) == "no_labelled_months"
 
 
+def test_calibration_compares_actual_with_expected_bads(users, model, db):
+    from kivi_ui.analytics.grades import grade_table, hosmer_lemeshow_test
+
+    # Calibration has no baseline: a reference period, even one no other check could use, is ignored.
+    reference = {"reference": {"start": "2026-05", "end": "2026-06"}}
+    monitor = create(users.ana, "calibration", model_id=model.model["id"], params=reference)
+    assert monitor["dataset"]["id"] == model.dataset["id"]
+    assert monitor["thresholds"] == {"warn": 0.2, "alert": 0.4}
+    got = run(users.ana, monitor)
+    assert got["status"] == "done", got
+    detail = got["detail"]
+    assert (detail["window"], detail["period"], detail["window_months"]) == (
+        ["2026-04", "2026-06"],
+        "2026-06",
+        3,
+    )
+
+    frame, month = stored(db, model.dataset, ["income", "c8", "city", "responded", "target"])
+    p = score_frame(model.version["result"], frame)["probability"]
+    y = frame.target.astype(int)
+    window = month.isin(MONTHS[3:])
+    assert detail["actual"] == int(y[window].sum())
+    assert detail["expected"] == pytest.approx(p[window].sum(), abs=0.01)
+    assert got["value"] == pytest.approx(y[window].sum() / p[window].sum() - 1, abs=1e-5)
+    # The value is two-sided: either way, its size sets the level.
+    assert got["level"] == checks.level_of("calibration", got["value"], DEFAULT_THRESHOLDS["calibration"])
+    assert checks.level_of("calibration", -0.5, DEFAULT_THRESHOLDS["calibration"]) == "alert"
+    assert detail["grades"] == grade_table(p[window], y[window])
+    hl = detail["hosmer_lemeshow"]
+    assert hl is not None and hl == hosmer_lemeshow_test(detail["grades"]) and hl["groups"] >= 2
+    series = detail["series"]
+    assert [s["value"] is None for s in series] == [True, True, False, False, False, False]
+    for i, s in enumerate(series[2:], start=2):
+        rows = month.isin(MONTHS[i - 2 : i + 1])
+        assert s["value"] == pytest.approx(y[rows].sum() / p[rows].sum() - 1, abs=1e-5)
+
+    # One month at a time: June's labels are shuffled, but its bad count stays the same.
+    users.ana.patch(f"{API}/monitors/{monitor['id']}", json={"params": {"window_months": 1}})
+    one = run(users.ana, monitor)["detail"]
+    june = month == "2026-06"
+    assert one["window"] == ["2026-06", "2026-06"]
+    assert one["actual"] == int(y[june].sum())
+    assert create_error(users.ana, "calibration") == "model_required"
+
+
+def create_error(c, kind, **fields) -> str:
+    response = new_monitor(c, kind, **fields)
+    assert response.status_code in (404, 422), response.json()
+    return response.json()["code"]
+
+
 # ---- Decision checks ------------------------------------------------------------------------------
 
 
@@ -1822,6 +1873,7 @@ def test_seed_monitors_is_idempotent(make_user, db):
         "model_ks",
         "indicator_psi",
         "indicator_iv",
+        "calibration",
         "approval_rate",
         "rule_hit_rate",
     ]
@@ -1838,7 +1890,8 @@ def test_seed_monitors_is_idempotent(make_user, db):
     assert {r.trigger for r in runs} == {"seed"}
     by_kind = {m.kind: m for m in monitors}
     status = {m.kind: next(r for r in runs if r.monitor_id == m.id) for m in monitors}
-    assert all(status[k].status == "done" for k in ("score_psi", "model_ks", "indicator_psi", "indicator_iv"))
+    model_kinds = ("score_psi", "model_ks", "indicator_psi", "indicator_iv", "calibration")
+    assert all(status[k].status == "done" for k in model_kinds)
     # The demo decisions end on the seed date, so the decision checks need it to be recent.
     for kind in ("approval_rate", "rule_hit_rate"):
         assert status[kind].status == "done" or status[kind].code == "too_few_requests", kind
@@ -1856,8 +1909,8 @@ def test_seed_monitors_is_idempotent(make_user, db):
     assert alert.detail["worst"]["code"] == "inquiries_6m"
 
     assert seed_monitors(db, admin, analyst) == []
-    assert db.scalar(select(func.count()).select_from(Monitor)) == 6
-    assert db.scalar(select(func.count()).select_from(MonitorRun)) == 6
+    assert db.scalar(select(func.count()).select_from(Monitor)) == 7
+    assert db.scalar(select(func.count()).select_from(MonitorRun)) == 7
     # Refreshing the demo takes its monitors with it.
     refresh(db)
     db.expire_all()

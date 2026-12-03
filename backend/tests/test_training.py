@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from kivi_ui import jobs
 from kivi_ui.analytics import binning, metrics
+from kivi_ui.analytics.grades import grades
 from kivi_ui.analytics.sample import FEATURES, simulate
 from kivi_ui.analytics.training import (
     Candidate,
@@ -172,7 +173,8 @@ def test_evaluation_per_split(trained, sample, name, config):
 def test_scoring_reproduces_the_training_scores(trained, sample, name, config):
     result = trained[name]
     scored = score_frame(result, sample)
-    assert scored.columns.tolist() == ["score", "probability"] and scored.index.equals(sample.index)
+    assert scored.columns.tolist() == ["score", "probability", "grade"] and scored.index.equals(sample.index)
+    assert (scored.grade == grades(scored.probability)).all()
     assert scored.probability.between(0, 1).all()
     ordered = scored.sort_values(["probability", "score"], ascending=[True, False])
     assert (np.diff(ordered.score) <= 0).all()  # riskier, lower score

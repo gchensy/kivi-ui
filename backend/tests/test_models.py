@@ -379,6 +379,7 @@ def test_scoring_creates_a_score_dataset(users, loans, model, db):
         "target",
         "score",
         "probability",
+        "grade",
         "reason_1",
         "reason_2",
         "reason_3",

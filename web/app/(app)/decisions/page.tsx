@@ -58,6 +58,7 @@ function DetailDrawer({ requestId, onClose }: { requestId: string | null; onClos
               {Object.entries(d.scores).map(([code, s]) => (
                 <span key={code} className="text-body-2-regular text-text-secondary">
                   {code} <span className="text-body-2-semibold text-text-primary tabular-nums">{s.score}</span> · PD {i18n.pct(s.probability, 1)}
+                  {s.grade && <> · {t("dec.grade", { grade: s.grade })}</>}
                 </span>
               ))}
               <span className="ms-auto text-caption-1-regular text-text-tertiary">

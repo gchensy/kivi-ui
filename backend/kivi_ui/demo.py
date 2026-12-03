@@ -427,6 +427,7 @@ def seed_strategy(db: Session, admin: User | None, analyst: User | None) -> list
                     MODEL_CODE: {
                         "score": int(r1.outputs.at[idx, f"model:{MODEL_CODE}.score"]),
                         "probability": round(float(r1.outputs.at[idx, f"model:{MODEL_CODE}.prob"]), 6),
+                        "grade": str(r1.outputs.at[idx, f"model:{MODEL_CODE}.grade"]),
                         "reasons": reasons[idx],
                     }
                 },
@@ -502,6 +503,7 @@ def seed_monitors(db: Session, admin: User | None, analyst: User | None) -> list
         ("RETAIL_APP 区分能力", "model_ks", {"freq": "daily", "hour": 6, "minute": 10}),
         ("RETAIL_APP 入模变量稳定性", "indicator_psi", {"freq": "daily", "hour": 6, "minute": 20}),
         ("RETAIL_APP 入模变量区分度", "indicator_iv", {"freq": "daily", "hour": 6, "minute": 30}),
+        ("RETAIL_APP 校准度", "calibration", {"freq": "daily", "hour": 6, "minute": 40}),
         ("RETAIL_APPLY 通过率", "approval_rate", {"freq": "hourly", "minute": 5}),
         ("RETAIL_APPLY 规则命中率", "rule_hit_rate", {"freq": "daily", "hour": 7, "minute": 0}),
     ]

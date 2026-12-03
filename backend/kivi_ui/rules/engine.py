@@ -122,6 +122,7 @@ def _model_outputs(
         scored = score_frame(runtime.result, inputs)
         outputs[f"model:{code}.score"] = scored["score"]
         outputs[f"model:{code}.prob"] = scored["probability"]
+        outputs[f"model:{code}.grade"] = scored["grade"]
         if reasons is not None:
             reasons[code] = reason_codes(runtime.result, inputs)
     return outputs

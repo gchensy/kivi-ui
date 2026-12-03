@@ -18,7 +18,7 @@ import statsmodels.api as sm
 from pydantic import BaseModel, Field
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 
-from . import binning, metrics
+from . import binning, grades, metrics
 from .binning import BinningError, BinSpec
 
 
@@ -332,6 +332,9 @@ def score_frame(result: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
     probability = 1 / (1 + np.exp(-logit))
     scale = result["scale"]
     score = metrics.to_score(probability, float(scale["factor"]), float(scale["offset"]))
+    # The probability is returned to six decimals; grade that value, so the two always agree.
+    rounded = np.round(probability, 6)
     return pd.DataFrame(
-        {"score": score.astype(int), "probability": np.round(probability, 6)}, index=frame.index
+        {"score": score.astype(int), "probability": rounded, "grade": grades.grades(rounded).to_numpy()},
+        index=frame.index,
     )

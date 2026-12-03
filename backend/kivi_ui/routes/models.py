@@ -7,16 +7,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, Request, status
+from kivi.metrics import delong_test
 from sqlalchemy import func, select
 
-from .. import audit, jobs
-from ..analytics import cutoff
-from ..analytics.training import score_frame
-from ..data import store
+from .. import audit, jobs, model_samples
+from ..analytics import cutoff, grades, metrics
 from ..deps import CurrentUser, Db
 from ..errors import ApiError
 from ..model_schemas import (
+    CompareIn,
     CutoffIn,
+    GradesIn,
     JobOut,
     ModelCreateIn,
     ModelDetail,
@@ -254,58 +255,25 @@ def cutoffs(version_id: uuid.UUID, body: CutoffIn, _: CurrentUser, db: Db) -> di
     declines scores below ``X``, the rows that ``model:CODE.score lt X`` hits.
     """
     version = get_version(db, version_id)
-    if version.status in ("training", "failed") or not version.result.get("features"):
-        raise ApiError(409, "invalid_transition", "Only trained versions have scores to cut")
+    model_samples.trained(version)
     dataset_id = body.dataset_id or version.dataset_id
     if dataset_id is None:
         raise ApiError(400, "dataset_required", "Choose a dataset")
     dataset = get_dataset(db, dataset_id)
-    if not dataset.target_column:
-        raise ApiError(400, "no_target", "Choose the target column of this dataset first")
     columns = {c.column_name: c for c in dataset.columns}
-    by_header = {c.name: c.column_name for c in dataset.columns}
-    # Match each input by its uploaded header, as batch scoring does; SQL names of non-ASCII
-    # headers are positional, so they only count for versions trained before headers were kept.
-    inputs, missing = {}, []
-    for f in version.result["features"]:
-        header = f.get("header")
-        found = by_header.get(header) if header else (f["column"] if f["column"] in columns else None)
-        if found is None:
-            missing.append(header or f["column"])
-        else:
-            inputs[f["column"]] = found
-    if missing:
-        raise ApiError(400, "missing_columns", "The dataset lacks inputs of the model", {"columns": missing})
     amounts = {k: v for k, v in (("revenue", body.revenue), ("loss", body.loss)) if v}
     for role, name in amounts.items():
         if name not in columns:
             raise ApiError(400, "unknown_column", "Column not found in the dataset", {"columns": [name]})
         if columns[name].dtype != "numeric":
             raise ApiError(422, "not_numeric", f"The {role} column must be numeric", {"column": name})
-    if (body.start or body.end) and not dataset.date_column:
-        raise ApiError(400, "no_date_column", "The dataset has no date column to filter by month")
-
-    wanted = [*inputs.values(), dataset.target_column, *amounts.values()]
-    if dataset.date_column:
-        wanted.append(dataset.date_column)
-    frame = store.read_columns(db, dataset, list(dict.fromkeys(wanted)))
-    y = store.labels(dataset, frame)
-    month = (
-        pd.to_datetime(frame[dataset.date_column], errors="coerce").dt.to_period("M").astype("string")
-        if dataset.date_column
-        else None
+    sample = model_samples.labelled_sample(
+        db, [version], dataset, body.start, body.end, extra=tuple(amounts.values())
     )
-    in_range = pd.Series(True, index=frame.index)
-    if month is not None and (body.start or body.end):
-        in_range = month.notna() & (month >= (body.start or "0000-00")) & (month <= (body.end or "9999-99"))
-    keep = in_range & y.notna()
-    if y[keep].nunique() < 2:
-        raise ApiError(400, "cutoff_labels", "The chosen rows need both good and bad outcomes")
-    kept = frame[keep].reset_index(drop=True)
-    target = y[keep].astype(int).reset_index(drop=True)
+    target = sample.target
     values = {}
     for role, name in amounts.items():
-        series = pd.to_numeric(kept[name], errors="coerce")
+        series = pd.to_numeric(sample.frame[name], errors="coerce")
         bad = int((~np.isfinite(series) | (series < 0)).sum())
         if bad:
             raise ApiError(
@@ -315,7 +283,7 @@ def cutoffs(version_id: uuid.UUID, body: CutoffIn, _: CurrentUser, db: Db) -> di
                 {"column": name, "rows": bad},
             )
         values[role] = series
-    score = score_frame(version.result, pd.DataFrame({c: kept[s] for c, s in inputs.items()}))["score"]
+    score = model_samples.scores(version, sample)["score"]
 
     current = _current_cutoffs(db, version.model.code)
     thresholds = [
@@ -339,18 +307,137 @@ def cutoffs(version_id: uuid.UUID, body: CutoffIn, _: CurrentUser, db: Db) -> di
         "dataset": {"id": str(dataset.id), "name": dataset.name},
         "start": body.start,
         "end": body.end,
-        "months": sorted(month.dropna().unique().tolist()) if month is not None else [],
+        "months": sample.months,
         "periods": {k: v for k, v in periods.items() if v},
         "rows": int(len(target)),
         "bad": int(target.sum()),
         "bad_rate": round(float(target.mean()), 6),
-        "unlabelled": int((in_range & y.isna()).sum()),
+        "unlabelled": sample.unlabelled,
         "score_range": [int(score.min()), int(score.max())],
         "revenue": body.revenue,
         "loss": body.loss,
         "cutoffs": rows,
         "current": current,
         "best_profit": max(profits, key=lambda r: r["profit"])["threshold"] if profits else None,
+    }
+
+
+@router.post("/model-versions/{version_id}/grades")
+def version_grades(version_id: uuid.UUID, body: GradesIn, _: CurrentUser, db: Db) -> dict[str, Any]:
+    """How a version's applicants spread over the master scale, and the model's mean PD in each
+    grade against its observed bad rate (kivi's Jeffreys test), on a labelled sample. Read-only."""
+    version = get_version(db, version_id)
+    model_samples.trained(version)
+    dataset_id = body.dataset_id or version.dataset_id
+    if dataset_id is None:
+        raise ApiError(400, "dataset_required", "Choose a dataset")
+    dataset = get_dataset(db, dataset_id)
+    # A grade table needs no bads: recent months often have none yet, and Jeffreys still tests them.
+    sample = model_samples.labelled_sample(db, [version], dataset, body.start, body.end, both_outcomes=False)
+    probability = model_samples.scores(version, sample)["probability"]
+    evaluation = version.result.get("evaluation", {})
+    periods = (
+        {split: evaluation.get(split, {}).get("period") for split in ("train", "oot")}
+        if dataset.id == version.dataset_id
+        else {}
+    )
+    return {
+        "model": {"code": version.model.code, "version": version.version},
+        "dataset": {"id": str(dataset.id), "name": dataset.name},
+        "start": body.start,
+        "end": body.end,
+        "months": sample.months,
+        "periods": {k: v for k, v in periods.items() if v},
+        "rows": int(len(sample.target)),
+        "bad": int(sample.target.sum()),
+        "bad_rate": round(float(sample.target.mean()), 6),
+        "unlabelled": sample.unlabelled,
+        "significance": grades.SIGNIFICANCE,
+        "grades": grades.grade_table(probability, sample.target),
+    }
+
+
+def _num(value: float, digits: int) -> float | None:
+    """A finite value rounded for JSON: kivi's z is NaN or infinite when the standard error is 0."""
+    return round(float(value), digits) if np.isfinite(value) else None
+
+
+def _compared(version: ModelVersion, risk: pd.Series, target: pd.Series, level: float) -> dict[str, Any]:
+    """One side of a comparison: the version, its AUC with the DeLong interval at `level`, and KS."""
+    r = metrics.roc(target, risk.to_numpy(), level=level)
+    return {
+        "id": str(version.id),
+        "model_id": str(version.model_id),
+        "code": version.model.code,
+        "name": version.model.name,
+        "name_en": version.model.name_en,
+        "version": version.version,
+        "status": version.status,
+        **{k: r[k] for k in ("auc", "auc_se", "auc_lower", "auc_upper", "gini", "ks")},
+    }
+
+
+@router.post("/model-versions/{version_id}/compare")
+def compare(version_id: uuid.UUID, body: CompareIn, _: CurrentUser, db: Db) -> dict[str, Any]:
+    """DeLong's test of the version's AUC against a baseline's, both scored on the same labelled rows.
+
+    Read-only, like a backtest. The baseline defaults to the model's online version; any trained
+    version of any model may stand in, such as a challenger from another model. kivi ranks the
+    probabilities, which rise with risk. The verdict is ``better`` or ``worse`` when the interval
+    of the difference at ``level`` excludes 0, which is when the p-value is below ``1 - level``.
+    """
+    version = get_version(db, version_id)
+    model_samples.trained(version)
+    if body.against is None:
+        other = next((v for v in version.model.versions if v.status == "online"), None)
+        if other is None or other.id == version.id:
+            raise ApiError(400, "no_baseline", "The model has no other online version to compare with")
+    elif body.against == version.id:
+        raise ApiError(400, "same_version", "Choose another version to compare with")
+    else:
+        other = get_version(db, body.against)
+    model_samples.trained(other)
+    dataset_id = body.dataset_id or version.dataset_id
+    if dataset_id is None:
+        raise ApiError(400, "dataset_required", "Choose a dataset")
+    dataset = get_dataset(db, dataset_id)
+    sample = model_samples.labelled_sample(db, [version, other], dataset, body.start, body.end)
+    target = sample.target
+    bad = int(target.sum())
+    if min(bad, len(target) - bad) < 2:
+        raise ApiError(400, "compare_labels", "The chosen rows need at least two good and two bad outcomes")
+    new = model_samples.scores(version, sample)["probability"]
+    current = model_samples.scores(other, sample)["probability"]
+    test = delong_test(current, new, target, level=body.level)
+    verdict = "better" if test["lower"] > 0 else "worse" if test["upper"] < 0 else "same"
+    evaluation = version.result.get("evaluation", {})
+    periods = (
+        {split: evaluation.get(split, {}).get("period") for split in ("train", "oot")}
+        if dataset.id == version.dataset_id
+        else {}
+    )
+    return {
+        "level": body.level,
+        "dataset": {"id": str(dataset.id), "name": dataset.name},
+        "start": body.start,
+        "end": body.end,
+        "months": sample.months,
+        "periods": {k: v for k, v in periods.items() if v},
+        "rows": int(len(target)),
+        "bad": bad,
+        "bad_rate": round(float(target.mean()), 6),
+        "unlabelled": sample.unlabelled,
+        "baseline": _compared(other, current, target, body.level),
+        "version": _compared(version, new, target, body.level),
+        "delong": {
+            "difference": _num(test["difference"], 6),
+            "se": _num(test["se"], 6),
+            "lower": _num(test["lower"], 6),
+            "upper": _num(test["upper"], 6),
+            "z": _num(test["z"], 4),
+            "p_value": float(f"{test['p_value']:.4g}") if np.isfinite(test["p_value"]) else None,
+        },
+        "verdict": verdict,
     }
 
 

@@ -44,6 +44,41 @@ function niceCeil(x: number): number {
   return step * power;
 }
 
+/** Each month's window: the bad rate that happened against the mean PD the model gave. */
+export function CalibrationChart({ series }: { series: SeriesPoint[] }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const data = series.map((s) => ({ ...s, observed: s.bad_rate ?? null, predicted: s.mean_pd ?? null }));
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <LineChart data={data} margin={{ top: 12, right: 8, bottom: 0, left: 0 }}>
+        <CartesianGrid {...GRID} />
+        <XAxis dataKey="period" tickFormatter={(m) => i18n.month(m)} tick={AXIS_TICK} axisLine={AXIS_LINE} tickLine={false} tickMargin={8} />
+        <YAxis tickFormatter={(v) => i18n.pct(v, 1)} width={52} tick={AXIS_TICK} axisLine={false} tickLine={false} />
+        <Tooltip
+          cursor={CURSOR_LINE}
+          content={(props: TipProps<(typeof data)[number]>) => {
+            const d = tipDatum(props);
+            if (!d || d.value === null) return null;
+            return (
+              <TooltipCard
+                title={d.window ? `${i18n.month(d.window[0])} – ${i18n.month(d.window[1], true)}` : i18n.month(d.period, true)}
+                rows={[
+                  { label: t("mon.observedRate"), value: i18n.pct(d.observed, 2), color: "var(--viz-2)", shape: "line" },
+                  { label: t("mon.meanPd"), value: i18n.pct(d.predicted, 2), color: "var(--viz-1)", shape: "line" },
+                ]}
+                footer={`${t("mon.actualBads")} ${i18n.num(d.actual ?? null)} · ${t("mon.expectedBads")} ${i18n.num(d.expected ?? null, { maximumFractionDigits: 1 })}`}
+              />
+            );
+          }}
+        />
+        <Line dataKey="predicted" stroke="var(--viz-1)" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls activeDot={<RingDot color="var(--viz-1)" />} {...ANIMATION} />
+        <Line dataKey="observed" stroke="var(--viz-2)" strokeWidth={2} dot={false} connectNulls activeDot={<RingDot color="var(--viz-2)" />} {...ANIMATION} />
+      </LineChart>
+    </ResponsiveContainer>
+  );
+}
+
 /** Daily approval rate; the observation window is shaded and the baseline rate is a dashed line. */
 export function ApprovalTrendChart({ series, facts }: { series: SeriesPoint[]; facts: RunFacts }) {
   const i18n = useI18n();
@@ -160,7 +195,7 @@ export function RunHistoryChart({ runs, kind, thresholds }: { runs: MonitorRun[]
     .slice()
     .reverse()
     .map((r) => ({ ...r, at: new Date(r.created_at).getTime(), shown: r.value === null ? null : displayValue(kind, r.value) }));
-  const shift = kind === "approval_rate" || kind === "rule_hit_rate";
+  const shift = kind === "approval_rate" || kind === "rule_hit_rate" || kind === "calibration";
   const ks = DROP_KINDS.has(kind);
   const values = data.map((d) => d.shown ?? 0);
   const top = niceCeil(Math.max(thresholds.alert * 1.2, ...values.map(Math.abs)));

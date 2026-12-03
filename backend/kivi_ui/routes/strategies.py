@@ -160,9 +160,10 @@ def fields(_: CurrentUser, db: Db, dataset_id: uuid.UUID | None = None) -> Field
         .where(ModelVersion.status == "online")
     ):
         models.append({"code": code, "name": name, "name_en": name_en, "version": version})
-        for output in ("score", "prob"):
+        for output in ("score", "prob", "grade"):
             key = f"model:{code}.{output}"
-            options[key] = FieldOption(name=key, label=f"{name} · {output}", dtype="numeric", source="model")
+            dtype = "category" if output == "grade" else "numeric"
+            options[key] = FieldOption(name=key, label=f"{name} · {output}", dtype=dtype, source="model")
     lists = [
         {
             "code": lst.code,
@@ -503,9 +504,12 @@ def response_body(
     for column in result.outputs.columns:
         code, output = column[len("model:") :].rsplit(".", 1)
         value = result.outputs[column].iloc[0]
-        scores.setdefault(code, {})["score" if output == "score" else "probability"] = (
-            int(value) if output == "score" else round(float(value), 6)
-        )
+        if output == "score":
+            scores.setdefault(code, {})["score"] = int(value)
+        elif output == "prob":
+            scores.setdefault(code, {})["probability"] = round(float(value), 6)
+        else:
+            scores.setdefault(code, {})[output] = str(value)
     # The variables that cost the applicant the most points, for adverse-action notices.
     for code, rows in (result.reasons or {}).items():
         scores.setdefault(code, {})["reasons"] = rows[0]

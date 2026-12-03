@@ -62,14 +62,25 @@ def run_binning(db: Session, indicator: Indicator, spec: BinSpec) -> tuple[binni
     dataset = source(db, indicator)
     values, target, _ = labelled(db, dataset, indicator.column_name)
     if indicator.kind == "category":
-        if spec.method != "ordinal":
+        if spec.method not in binning.CATEGORY_METHODS:
             spec = spec.model_copy(update={"method": "category"})
-    elif spec.method in ("category", "ordinal"):
+    elif spec.method in binning.CATEGORY_METHODS:
         raise BinningError("method_mismatch", "Use a numeric method for a numeric indicator")
-    rule, notes = binning.fit(values, target, spec, indicator.kind)
-    result = binning.report(rule, values, target)
+    levels = None
     if indicator.kind == "category":
-        result["levels"] = binning.observed_levels(values)
+        # Every row's values, labelled or not, so a level seen only in unlabelled rows can be ordered.
+        column = store.read_columns(db, dataset, [indicator.column_name])[indicator.column_name]
+        levels = binning.observed_levels(column)
+    try:
+        rule, notes = binning.fit(values, target, spec, indicator.kind)
+    except BinningError as error:
+        # The workbench still needs the levels to fix an order that no longer matches the data.
+        if levels is not None:
+            error.detail = {**(error.detail or {}), "levels": levels}
+        raise
+    result = binning.report(rule, values, target)
+    if levels is not None:
+        result["levels"] = levels
     return rule, result, notes
 
 
@@ -93,7 +104,10 @@ def save_scheme(
         indicator_id=indicator.id,
         dataset_id=indicator.dataset_id,
         name=name,
-        method=spec.method if spec.method == "ordinal" or indicator.kind != "category" else "category",
+        # A category indicator's scheme keeps its category method; anything else counts as "category".
+        method=spec.method
+        if spec.method in binning.CATEGORY_METHODS or indicator.kind != "category"
+        else "category",
         spec=spec.model_dump(),
         rule=rule.to_dict(),
         bins=result["bins"],

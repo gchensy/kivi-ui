@@ -108,3 +108,14 @@ def test_top_limits_the_reasons_and_columns_match_the_lists():
     wide = reason_columns(scorecard(), frame, top=5)
     assert list(wide.columns) == [f"reason_{k}" for k in range(1, 6)]
     assert wide.iloc[0, :3].tolist() == ["income", "city", "age"] and wide.iloc[0, 3:].isna().all()
+
+
+def test_a_missing_value_that_joined_a_bin_is_reported_as_missing():
+    card = scorecard()
+    card["features"][0]["rule"] = card["features"][0]["rule"] | {"missing_as": 3000.0}
+    frame = pd.DataFrame({"income": [np.nan, 3000], "city": ["north", "north"], "c8": [40, 40]})
+    got = reason_codes(card, frame)
+    # Both rows score income in the lowest bin, but the first applicant gave no income.
+    assert [(r["code"], r["cost"], r["points"]) for r in got[0]] == [("income", 40, 20)]
+    assert got[0][0]["group"] == {"kind": "missing"} and got[0][0]["unseen"] is False
+    assert got[1][0]["group"] == {"kind": "interval", "lower": None, "upper": 5000.0}

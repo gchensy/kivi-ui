@@ -22,7 +22,6 @@ import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Input } from "@/components/base/input/input";
-import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Slider } from "@/components/base/slider/slider";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { toast } from "@/components/base/toast/toast";
@@ -37,17 +36,23 @@ import { ChartPanel, DataTable, MetricSwitch, Panel } from "@/components/kivi/pa
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton, Skeleton } from "@/components/kivi/states";
 import { levelOf as psiLevel, STATUS_COLOR, StatusBadge } from "@/components/kivi/status";
-import { api, errorMessage } from "@/lib/api";
+import { api, ApiError, errorMessage } from "@/lib/api";
 import { parseNumbers } from "@/lib/datasets";
 import { binLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
 import { CATEGORIES, indicatorName, LEVEL_CHIP } from "@/lib/indicators";
 import { useIndicator, useMe } from "@/lib/queries";
-import type { BinMethod, BinningResult, BinSpec, CategoryLevel, IndicatorCategory, IndicatorDetail, IndicatorStatus, Scheme, Stability } from "@/lib/types";
+import type { BinDirection, BinMethod, BinningResult, BinSpec, CategoryLevel, IndicatorCategory, IndicatorDetail, IndicatorStatus, Scheme, Stability } from "@/lib/types";
 import { cx } from "@/utils/cx";
 
-const NUMERIC_METHODS: BinMethod[] = ["quantile", "uniform", "chimerge", "tree", "monotonic", "manual"];
-const CATEGORY_METHODS: BinMethod[] = ["category", "ordinal"];
+const NUMERIC_METHODS: BinMethod[] = ["quantile", "uniform", "chimerge", "tree", "monotonic", "optimal", "ks", "manual"];
+const CATEGORY_METHODS: BinMethod[] = ["category", "risk_groups", "ordinal"];
+// Methods with a minimum bin share, and the WOE shapes each method can impose.
+const SHARE_METHODS = new Set<BinMethod>(["tree", "optimal", "ks", "category", "risk_groups", "ordinal"]);
+const MONOTONIC_DIRECTIONS: BinDirection[] = ["auto", "increasing", "decreasing"];
+const SHAPE_DIRECTIONS: BinDirection[] = [...MONOTONIC_DIRECTIONS, "u_shaped", "inverted_u", "any"];
+const DIRECTIONS: Partial<Record<BinMethod, BinDirection[]>> = { monotonic: MONOTONIC_DIRECTIONS, optimal: SHAPE_DIRECTIONS, ordinal: SHAPE_DIRECTIONS };
+const parseLabels = (text: string) => [...new Set(text.split(/[,，、]/).map((s) => s.trim()).filter(Boolean))];
 const byLevel = new Intl.Collator(undefined, { numeric: true }).compare;
 const DEFAULT_SPEC: BinSpec = { method: "monotonic", bins: 5, cuts: [], special: [], min_bin_share: 0.05, direction: "auto", alpha: 0.05 };
 const THRESHOLDS = { warn: 0.1, alert: 0.25 };
@@ -237,6 +242,9 @@ export default function IndicatorPage() {
   const [spec, setSpec] = useState<BinSpec | null>(null);
   const [cutsText, setCutsText] = useState("");
   const [specialText, setSpecialText] = useState("");
+  const [labelsText, setLabelsText] = useState("");
+  // Missing values join the bin of this value: typed for numeric indicators, picked for category ones.
+  const [missingText, setMissingText] = useState("");
   const [metric, setMetric] = useState<BinMetric>("woe");
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -248,14 +256,29 @@ export default function IndicatorPage() {
   useEffect(() => {
     if (!indicator || spec) return;
     const base = indicator.schemes.find((s) => s.id === indicator.default_scheme?.id)?.spec ?? DEFAULT_SPEC;
-    const categoryMethod = base.method === "ordinal" ? "ordinal" : "category";
+    const categoryMethod = CATEGORY_METHODS.includes(base.method) ? base.method : "category";
     const start = { ...DEFAULT_SPEC, ...base, method: indicator.kind === "category" ? categoryMethod : base.method } as BinSpec;
     setSpec(start);
     setCutsText(start.cuts.join(", "));
     setSpecialText(start.special.join(", "));
+    setLabelsText((start.special_labels ?? []).join(", "));
+    setMissingText(start.missing_as === null || start.missing_as === undefined ? "" : String(start.missing_as));
   }, [indicator, spec]);
 
-  const effective: BinSpec | null = spec && { ...spec, cuts: parseNumbers(cutsText), special: parseNumbers(specialText) };
+  const missingAs = (() => {
+    const text = missingText.trim();
+    if (!text || !indicator) return null;
+    if (indicator.kind === "category") return text;
+    const n = Number(text);
+    return Number.isFinite(n) ? n : null;
+  })();
+  const effective: BinSpec | null = spec && {
+    ...spec,
+    cuts: parseNumbers(cutsText),
+    special: parseNumbers(specialText),
+    special_labels: parseLabels(labelsText),
+    missing_as: missingAs,
+  };
   const debounced = useDebounced(effective, 300);
   const ready = Boolean(
     debounced &&
@@ -270,8 +293,10 @@ export default function IndicatorPage() {
     placeholderData: keepPreviousData,
     retry: false,
   });
-  // The observed values of a category indicator, kept from the last preview that listed them.
-  const previewLevels = preview.data?.levels;
+  // The observed values of a category indicator, kept from the last preview that listed them. A
+  // failed preview (say an order that no longer matches the data) still carries them.
+  const errorLevels = preview.error instanceof ApiError ? (preview.error.detail as { levels?: CategoryLevel[] } | undefined)?.levels : undefined;
+  const previewLevels = preview.data?.levels ?? errorLevels;
   useEffect(() => {
     if (previewLevels?.length) setLevels(previewLevels);
   }, [previewLevels]);
@@ -312,9 +337,15 @@ export default function IndicatorPage() {
   const result = preview.data;
   const methods: BinMethod[] = indicator.kind === "category" ? CATEGORY_METHODS : NUMERIC_METHODS;
   const update = (patch: Partial<BinSpec>) => setSpec({ ...spec, ...patch });
-  const chooseMethod = (method: BinMethod) =>
+  const chooseMethod = (method: BinMethod) => {
+    // A shape the new method can't impose falls back to auto.
+    const direction = (DIRECTIONS[method] ?? MONOTONIC_DIRECTIONS).includes(spec.direction) ? spec.direction : "auto";
     // Ordinal starts from every observed level in natural order, for the user to rearrange.
-    update(method === "ordinal" && !spec.order?.length ? { method, order: levels.map((l) => l.value).sort(byLevel) } : { method });
+    update(method === "ordinal" && !spec.order?.length ? { method, direction, order: levels.map((l) => l.value).sort(byLevel) } : { method, direction });
+  };
+  const directions = DIRECTIONS[spec.method];
+  // Shown while a choice is set, even if the preview failed, so it can always be undone.
+  const showMissing = missingText !== "" || (result?.missing_rate ?? 0) > 0;
   const f3 = (v: number) => i18n.num(v, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
   return (
@@ -356,7 +387,7 @@ export default function IndicatorPage() {
             {spec.method !== "manual" && spec.method !== "category" && (
               <Slider label={t("ind.bins")} minValue={2} maxValue={12} step={1} value={spec.bins} onChange={(v) => update({ bins: v as number })} />
             )}
-            {(spec.method === "tree" || spec.method === "category" || spec.method === "ordinal") && (
+            {SHARE_METHODS.has(spec.method) && (
               <Slider
                 label={t("ind.minShare")}
                 minValue={0.01}
@@ -367,15 +398,13 @@ export default function IndicatorPage() {
                 onChange={(v) => update({ min_bin_share: v as number })}
               />
             )}
-            {(spec.method === "monotonic" || spec.method === "ordinal") && (
-              <div className="flex flex-col gap-1.5">
-                <span className="text-body-medium text-text-secondary">{t("ind.direction")}</span>
-                <SegmentedControl aria-label={t("ind.direction")} selectedKeys={new Set([spec.direction])} onSelectionChange={(keys) => update({ direction: ([...keys][0] as BinSpec["direction"]) ?? "auto" })}>
-                  {(["auto", "increasing", "decreasing"] as const).map((d) => (
-                    <SegmentedControlItem key={d} id={d}>{t(`ind.directions.${d}`)}</SegmentedControlItem>
-                  ))}
-                </SegmentedControl>
-              </div>
+            {directions && (
+              <SelectField
+                label={t("ind.direction")}
+                value={spec.direction}
+                onChange={(v) => update({ direction: v as BinDirection })}
+                options={directions.map((d) => ({ id: d, label: t(`ind.directions.${d}`) }))}
+              />
             )}
             {spec.method === "ordinal" && <LevelOrder order={spec.order ?? []} levels={levels} onChange={(order) => update({ order })} />}
             {spec.method === "manual" && (
@@ -384,6 +413,20 @@ export default function IndicatorPage() {
             {indicator.kind === "numeric" && (
               <Input label={t("ind.special")} placeholder={t("ind.specialPlaceholder")} value={specialText} onChange={setSpecialText} inputDir="ltr" />
             )}
+            {(spec.method === "category" || spec.method === "risk_groups") && (
+              <Input label={t("ind.specialLabels")} placeholder={t("ind.specialLabelsPlaceholder")} value={labelsText} onChange={setLabelsText} />
+            )}
+            {showMissing &&
+              (indicator.kind === "category" ? (
+                <SelectField
+                  label={t("ind.missingAs")}
+                  value={missingText}
+                  onChange={setMissingText}
+                  options={[{ id: "", label: t("ind.missingOwn") }, ...levels.map((l) => ({ id: l.value, label: l.value }))]}
+                />
+              ) : (
+                <Input label={t("ind.missingAs")} placeholder={t("ind.missingOwn")} hint={t("ind.missingAsHint")} value={missingText} onChange={setMissingText} inputDir="ltr" />
+              ))}
             <Button leadingIcon={RiSaveLine} disabled={!result || !ready || preview.isError} onClick={() => setSaving(true)}>
               {t("ind.saveScheme")}
             </Button>
@@ -455,7 +498,7 @@ export default function IndicatorPage() {
                       rows={result.bins.map((b) => ({
                         key: b.code,
                         cells: {
-                          bin: binLabel(b, indicator.unit, i18n),
+                          bin: b.with_missing ? `${binLabel(b, indicator.unit, i18n)} · ${t("ind.withMissing")}` : binLabel(b, indicator.unit, i18n),
                           count: i18n.num(b.count),
                           share: i18n.pct(b.share),
                           bad: i18n.num(b.bad),

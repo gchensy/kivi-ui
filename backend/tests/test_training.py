@@ -234,6 +234,29 @@ def test_training_with_an_ordinal_scheme(sample, candidates):
     assert scored.probability.between(0, 1).all() and len(scored) == 3
 
 
+def test_training_with_risk_groups_and_missing_values_joining_a_bin(sample, candidates):
+    education = next(c for c in candidates if c.code == "education")
+    debt = next(c for c in candidates if c.code == "debt_ratio")
+    frame = sample.copy()
+    frame.loc[frame.index % 11 == 0, "debt_ratio"] = None
+    chosen = [
+        replace(debt, spec=debt.spec | {"method": "optimal", "direction": "increasing", "missing_as": 0.3}),
+        replace(education, spec=education.spec | {"method": "risk_groups", "special_labels": ["master"]}),
+    ]
+    result = train(frame, frame.target, frame.applied_on, chosen, TrainConfig(p_max=1.0))
+    features = {f["code"]: f for f in result["features"]}
+    debt_rule = binning.Rule.from_dict(features["debt_ratio"]["rule"])
+    assert features["debt_ratio"]["spec"]["method"] == "optimal" and debt_rule.missing_as == 0.3
+    assert "missing" not in {b["code"] for b in features["debt_ratio"]["bins"]}
+    edu_rule = binning.Rule.from_dict(features["education"]["rule"])
+    assert features["education"]["spec"]["method"] == "risk_groups" and edu_rule.special_levels == ["master"]
+
+    # Scoring sends a missing debt ratio to the bin of 0.3: the same applicant scores the same.
+    rows = pd.concat([frame.head(1)] * 3, ignore_index=True).assign(debt_ratio=[None, 0.3, 0.95])
+    scored = score_frame(result, rows)
+    assert scored.probability.iloc[0] == scored.probability.iloc[1] != scored.probability.iloc[2]
+
+
 def test_failed_binning_is_screened_out(sample, candidates):
     frame = sample.assign(constant=1.0)
     broken = Candidate("x", "constant", "常数", None, "constant", "numeric", None, {"method": "monotonic"})

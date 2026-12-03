@@ -148,7 +148,7 @@ export function BinChart({
   overallBadRate: number;
 }) {
   const i18n = useI18n();
-  const data = bins.map((b) => ({ ...b, name: binLabel(b, unit, i18n) }));
+  const data = bins.map((b) => ({ ...b, name: "with_missing" in b && b.with_missing ? `${binLabel(b, unit, i18n)} · ${i18n.t("ind.withMissing")}` : binLabel(b, unit, i18n) }));
   const format = (v: number) =>
     metric === "woe" ? i18n.num(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : i18n.pct(v, metric === "share" ? 0 : 1);
   return (

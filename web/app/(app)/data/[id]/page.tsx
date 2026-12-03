@@ -6,6 +6,7 @@ import {
   RiDatabase2Fill,
   RiDeleteBinLine,
   RiFunctionAddLine,
+  RiInformationLine,
   RiLayoutColumnFill,
   RiPercentFill,
   RiPlayLine,
@@ -14,13 +15,15 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { Focusable } from "react-aria-components";
 
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/base/tabs/tabs";
 import { toast } from "@/components/base/toast/toast";
+import { Tooltip, TooltipTrigger } from "@/components/base/tooltip/tooltip";
 import { PageHeader } from "@/components/kivi/app-shell";
 import { IvRankingChart } from "@/components/kivi/charts/indicators";
 import { MonthlyIntakeChart } from "@/components/kivi/charts/overview";
@@ -37,6 +40,7 @@ import { useI18n } from "@/lib/i18n/provider";
 import { CATEGORIES, ivLevel as levelOf, LEVEL_CHIP } from "@/lib/indicators";
 import { useDataset, useMe } from "@/lib/queries";
 import type { BinMethod, DatasetColumn, DatasetDetail, IndicatorCategory, Monthly, Preview, ScreeningRow } from "@/lib/types";
+import { cx } from "@/utils/cx";
 
 const TYPE_CHIP = { numeric: "blue", category: "purple", datetime: "orange", text: "neutral" } as const;
 function IvCell({ iv }: { iv: number | null }) {
@@ -66,6 +70,117 @@ function summary(column: DatasetColumn, i18n: ReturnType<typeof useI18n>): strin
   if (column.dtype === "text") return "—";
   if (s.top?.length) return s.top.slice(0, 3).map((t) => `${t.value} ${i18n.pct(t.share, 0)}`).join(" · ");
   return "—";
+}
+
+/** Numeric columns with values and categories with labels have a profile to expand. */
+function hasProfile(column: DatasetColumn): boolean {
+  if (column.dtype === "numeric") return column.stats.min !== undefined;
+  return column.dtype === "category" && Boolean(column.stats.top?.length);
+}
+
+/** A figure's label; hovering or focusing it explains the figure. */
+function Hint({ label, hint }: { label: string; hint: string }) {
+  return (
+    <TooltipTrigger delay={150}>
+      <Focusable>
+        <button
+          type="button"
+          className="-mx-0.5 inline-flex w-fit cursor-help items-center gap-0.5 rounded px-0.5 text-caption-1-regular text-text-tertiary outline-none hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+        >
+          {label}
+          <RiInformationLine className="size-3.5 shrink-0 text-foreground-icon-quaternary" aria-hidden />
+        </button>
+      </Focusable>
+      <Tooltip size="md">{hint}</Tooltip>
+    </TooltipTrigger>
+  );
+}
+
+/**
+ * The figures behind a column's row: quantiles and shape, the most frequent values and, for
+ * the features of a labelled dataset, how well the raw values and their missingness separate
+ * bad rows. Figures kivi could not compute show "—"; those that need a target are left out
+ * without one.
+ */
+function ColumnProfile({ column, dataset }: { column: DatasetColumn; dataset: DatasetDetail }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const s = column.stats;
+  const f = (v: number | string | null | undefined) => (v === undefined || v === null ? "—" : i18n.num(Number(v), { maximumFractionDigits: 2 }));
+  const fixed = (v: number | undefined, digits: number, signed = false) =>
+    i18n.num(v, { minimumFractionDigits: digits, maximumFractionDigits: digits, signDisplay: signed ? "exceptZero" : "auto" });
+  const feature = column.role === "feature";
+  const figures: { key: string; value: string; note?: string | null }[] = [];
+  if (column.dtype === "numeric") {
+    if (s.p01 !== undefined) figures.push({ key: "tails", value: `${f(s.p01)} – ${f(s.p99)}` });
+    figures.push(
+      { key: "quartiles", value: `${f(s.p25)} – ${f(s.p75)}` },
+      { key: "median", value: f(s.p50) },
+      { key: "mean", value: `${f(s.mean)} ± ${f(s.std)}` },
+    );
+    if (feature) {
+      const skew = s.skewness ?? 0;
+      figures.push(
+        { key: "cv", value: fixed(s.cv, 2) },
+        { key: "skewness", value: fixed(s.skewness, 2), note: skew >= 1 ? t("data.skewRight") : skew <= -1 ? t("data.skewLeft") : null },
+        { key: "kurtosis", value: fixed(s.kurtosis, 2), note: (s.kurtosis ?? 0) >= 3 ? t("data.heavyTails") : null },
+        { key: "mode", value: s.mode === undefined ? "—" : `${f(s.mode)} · ${i18n.pct(s.mode_share)}` },
+      );
+    }
+  }
+  if (feature && dataset.target_column) {
+    if (column.dtype === "numeric") {
+      const gini = s.gini ?? 0;
+      figures.push(
+        { key: "ks", value: fixed(s.ks, 3) },
+        { key: "gini", value: fixed(s.gini, 3, true), note: gini > 0 ? t("data.higherRiskier") : gini < 0 ? t("data.higherSafer") : null },
+      );
+    }
+    figures.push(
+      {
+        key: "missingBadRate",
+        value: i18n.pct(s.missing_bad_rate),
+        note: s.missing_bad_rate === undefined ? null : t("data.overall", { rate: i18n.pct(dataset.bad_rate) }),
+      },
+      { key: "missingLift", value: s.missing_lift === undefined ? "—" : `${fixed(s.missing_lift, 2)}×` },
+    );
+  }
+  const top = column.dtype === "category" ? (s.top ?? []) : [];
+  return (
+    <div className="flex flex-col gap-4 rounded-xl bg-background-secondary-default p-3">
+      {top.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <Hint label={t("data.stat.top")} hint={t("data.statHint.top")} />
+          <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
+            {top.map((v) => (
+              <li key={v.value} className="flex min-w-0 items-center gap-2 text-body-2-regular">
+                <span className="min-w-0 flex-1 truncate text-text-primary">{v.value}</span>
+                <span className="h-1.5 w-20 shrink-0 rounded-full bg-background-tertiary-default" aria-hidden>
+                  <span className="block h-1.5 rounded-full" style={{ width: `${v.share * 100}%`, background: "var(--viz-1)" }} />
+                </span>
+                <span className="w-12 shrink-0 text-end tabular-nums text-text-secondary">{i18n.pct(v.share)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {figures.length > 0 && (
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
+          {figures.map(({ key, value, note }) => (
+            <div key={key} className="flex min-w-0 flex-col gap-0.5">
+              <dt>
+                <Hint label={t(`data.stat.${key}`)} hint={t(`data.statHint.${key}`)} />
+              </dt>
+              <dd className="text-body-2-medium text-text-primary tabular-nums">
+                {value}
+                {note && <span className="ms-1.5 text-caption-1-regular text-text-tertiary">{note}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
 }
 
 function LabelSettings({ dataset, canEdit, onSaved }: { dataset: DatasetDetail; canEdit: boolean; onSaved: (d: DatasetDetail) => void }) {
@@ -142,6 +257,7 @@ function ColumnsTab({ dataset, canEdit, onSaved }: { dataset: DatasetDetail; can
   const i18n = useI18n();
   const { t } = i18n;
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
   const role = useMutation({
     mutationFn: ({ column, value }: { column: string; value: string }) =>
       api<DatasetDetail>(`/datasets/${dataset.id}`, { method: "PATCH", body: { roles: { [column]: value } } }),
@@ -157,7 +273,15 @@ function ColumnsTab({ dataset, canEdit, onSaved }: { dataset: DatasetDetail; can
     missing: (c) => c.missing_rate,
     unique: (c) => c.unique_count,
     iv: (c) => c.iv,
+    ks: (c) => c.stats.ks,
   });
+  const toggle = (name: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
   const roleOptions = [
     { id: "feature", label: t("data.roles.feature") },
     { id: "ignore", label: t("data.roles.ignore") },
@@ -175,37 +299,67 @@ function ColumnsTab({ dataset, canEdit, onSaved }: { dataset: DatasetDetail; can
               <SortHeader sort={columns.sort} column="missing" first="descending" align="end">{t("data.missing")}</SortHeader>
               <SortHeader sort={columns.sort} column="unique" first="descending" align="end">{t("data.unique")}</SortHeader>
               <SortHeader sort={columns.sort} column="iv" first="descending" align="end">{t("data.iv")}</SortHeader>
+              <SortHeader sort={columns.sort} column="ks" first="descending" align="end">{t("data.ks")}</SortHeader>
               <th>{t("data.summary")}</th>
             </tr>
           </thead>
           <tbody>
             {columns.rows.map((c) => {
               const fixed = c.role === "target" || c.role === "date" || c.role === "id";
+              const expandable = hasProfile(c);
+              const expanded = expandable && open.has(c.column_name);
               return (
-                <tr key={c.column_name}>
-                  <td>
-                    <div className="flex flex-col">
-                      <span className="text-body-2-medium text-text-primary">{c.name}</span>
-                      {c.name !== c.column_name && <code className="font-mono text-caption-2-regular text-text-tertiary">{c.column_name}</code>}
-                    </div>
-                  </td>
-                  <td>
-                    <Chip variant="subtle" color={TYPE_CHIP[c.dtype]}>{t(`data.types.${c.dtype}`)}</Chip>
-                  </td>
-                  <td className="w-[130px]">
-                    {fixed || !canEdit || c.dtype === "datetime" || c.dtype === "text" ? (
-                      <span className={fixed ? "text-body-2-semibold text-text-primary" : "text-text-secondary"}>{t(`data.roles.${c.role}`)}</span>
-                    ) : (
-                      <SelectField size="sm" value={c.role} onChange={(value) => value !== c.role && role.mutate({ column: c.column_name, value })} options={roleOptions} />
-                    )}
-                  </td>
-                  <td className="text-end">{i18n.pct(c.missing_rate)}</td>
-                  <td className="text-end">{i18n.num(c.unique_count)}</td>
-                  <td>
-                    <IvCell iv={c.iv} />
-                  </td>
-                  <td className="max-w-[260px] truncate text-text-secondary">{summary(c, i18n)}</td>
-                </tr>
+                <Fragment key={c.column_name}>
+                  <tr className={expanded ? "!border-b-0" : undefined}>
+                    <td>
+                      <div className="flex items-center gap-1">
+                        {expandable ? (
+                          <button
+                            type="button"
+                            onClick={() => toggle(c.column_name)}
+                            aria-expanded={expanded}
+                            aria-label={t("data.details", { name: c.name })}
+                            className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-icon-secondary outline-none hover:bg-background-secondary-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                          >
+                            <RiArrowRightSLine className={cx("size-4 transition-transform duration-150", expanded && "rotate-90")} aria-hidden />
+                          </button>
+                        ) : (
+                          <span className="size-6 shrink-0" aria-hidden />
+                        )}
+                        <div className="flex flex-col">
+                          <span className="text-body-2-medium text-text-primary">{c.name}</span>
+                          {c.name !== c.column_name && <code className="font-mono text-caption-2-regular text-text-tertiary">{c.column_name}</code>}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <Chip variant="subtle" color={TYPE_CHIP[c.dtype]}>{t(`data.types.${c.dtype}`)}</Chip>
+                    </td>
+                    <td className="w-[130px]">
+                      {fixed || !canEdit || c.dtype === "datetime" || c.dtype === "text" ? (
+                        <span className={fixed ? "text-body-2-semibold text-text-primary" : "text-text-secondary"}>{t(`data.roles.${c.role}`)}</span>
+                      ) : (
+                        <SelectField size="sm" value={c.role} onChange={(value) => value !== c.role && role.mutate({ column: c.column_name, value })} options={roleOptions} />
+                      )}
+                    </td>
+                    <td className="text-end">{i18n.pct(c.missing_rate)}</td>
+                    <td className="text-end">{i18n.num(c.unique_count)}</td>
+                    <td>
+                      <IvCell iv={c.iv} />
+                    </td>
+                    <td className="text-end tabular-nums">
+                      {c.stats.ks === undefined ? <span className="text-text-tertiary">—</span> : i18n.num(c.stats.ks, { minimumFractionDigits: 3, maximumFractionDigits: 3 })}
+                    </td>
+                    <td className="max-w-[260px] truncate text-text-secondary">{summary(c, i18n)}</td>
+                  </tr>
+                  {expanded && (
+                    <tr>
+                      <td colSpan={8} className="!pt-0">
+                        <ColumnProfile column={c} dataset={dataset} />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               );
             })}
           </tbody>
@@ -309,7 +463,7 @@ function ScreeningTab({ dataset, onImported }: { dataset: DatasetDetail; onImpor
     .filter((r) => r.iv !== null)
     .slice(0, 15)
     .map((r) => ({ key: r.column, label: r.name, iv: r.iv as number, selected: Boolean(r.indicator_id), level: r.level, trend: r.trend }));
-  const methods: BinMethod[] = ["quantile", "uniform", "chimerge", "tree", "monotonic"];
+  const methods: BinMethod[] = ["quantile", "uniform", "chimerge", "tree", "monotonic", "optimal", "ks"];
 
   if (!dataset.target_column) return <FormError message={t("data.needTarget")} />;
   return (

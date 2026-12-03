@@ -77,6 +77,8 @@ def reason_codes(result: dict[str, Any], frame: pd.DataFrame, top: int = TOP) ->
         ranges.append((int(max(values)), int(min(values + [neutral]))))
     groups, points, cost = costs(result, frame)
     ranked = _ranked(cost, top)
+    # A missing value that joined another value's bin (missing_as) is still reported as missing.
+    missing = np.column_stack([frame[f["column"]].isna().to_numpy() for f in features])
     rows = []
     for i in range(len(frame)):
         reasons = []
@@ -91,7 +93,7 @@ def reason_codes(result: dict[str, Any], frame: pd.DataFrame, top: int = TOP) ->
                     "name": f["name"],
                     "name_en": f.get("name_en"),
                     "unit": f.get("unit"),
-                    "group": rules[j].describe(code),
+                    "group": {"kind": "missing"} if missing[i, j] else rules[j].describe(code),
                     "unseen": unseen,
                     "points": int(points.iloc[i, j]),
                     "best": ranges[j][0],

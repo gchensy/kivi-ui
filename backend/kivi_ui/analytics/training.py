@@ -133,7 +133,7 @@ def train(
     for c in candidates:
         values = frame[c.column]
         spec = BinSpec(**c.spec)
-        if c.kind == "category" and spec.method != "ordinal":
+        if c.kind == "category" and spec.method not in binning.CATEGORY_METHODS:
             spec = spec.model_copy(update={"method": "category"})
         try:
             rule, _ = binning.fit(values[train_idx], y_train, spec, c.kind)

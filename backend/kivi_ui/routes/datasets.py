@@ -210,7 +210,9 @@ def preview(
 @router.post("/{dataset_id}/screening", response_model=list[ScreeningRow])
 def screen(dataset_id: uuid.UUID, spec: BinSpec, _: CurrentUser, db: Db) -> list[ScreeningRow]:
     dataset = get_dataset(db, dataset_id)
-    if spec.method == "ordinal":
+    # Screening bins every column with one spec: ordered levels need an order per column, and risk
+    # grouping is for category columns only.
+    if spec.method in ("ordinal", "risk_groups"):
         raise ApiError(
             422, "ordinal_screening", "Ordered levels need an order per column; screen with another method"
         )

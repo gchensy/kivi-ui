@@ -19,7 +19,7 @@ import { Button } from "@/components/base/buttons/button";
 import { IconButton } from "@/components/base/buttons/icon-button";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { useI18n } from "@/lib/i18n/provider";
-import { readSeen, usePendingUsers, useReviews, useInboxAlerts, writeSeen } from "@/lib/inbox";
+import { readSeen, useInboxContext, writeSeen, type Inbox } from "@/lib/inbox";
 import { indicatorName } from "@/lib/indicators";
 import { useMe } from "@/lib/queries";
 import { cx } from "@/utils/cx";
@@ -54,23 +54,28 @@ const TONE = {
  * The header's bell, after BoardUI's notification bell and center: what needs
  * this person now. Everyone sees unresolved alerts; administrators also see
  * versions waiting for their approval and pending sign-ups. The count is what
- * this browser has not marked read.
+ * this person has not marked read in this browser. The app frame polls the
+ * sources (`useInbox`) for the bell and the sidebar's badges alike.
  */
 export function InboxBell() {
+  const inbox = useInboxContext();
+  return inbox ? <Bell inbox={inbox} /> : null;
+}
+
+function Bell({ inbox }: { inbox: Inbox }) {
   const i18n = useI18n();
   const { t } = i18n;
   const router = useRouter();
   const me = useMe();
   const isAdmin = me.data?.role === "admin";
-  const alerts = useInboxAlerts(Boolean(me.data));
-  const reviews = useReviews(isAdmin);
-  const users = usePendingUsers(isAdmin);
+  const userId = me.data?.id;
+  const { alerts, reviews, users } = inbox;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLElement>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
   const [seen, setSeen] = useState<Set<string>>(() => new Set());
-  useEffect(() => setSeen(readSeen()), []);
+  useEffect(() => setSeen(userId ? readSeen(userId) : new Set()), [userId]);
   useDismissOnOutsidePress(isOpen, () => setIsOpen(false), [triggerRef, popoverRef]);
 
   const entries: Entry[] = [
@@ -132,7 +137,7 @@ export function InboxBell() {
   const markRead = (ids: string[]) => {
     const next = new Set([...seen, ...ids]);
     setSeen(next);
-    writeSeen(next);
+    if (userId) writeSeen(userId, next);
   };
   const tabs: Tab[] = isAdmin ? ["all", "alerts", "reviews", "users"] : ["all", "alerts"];
   const shown = tab === "all" ? entries : entries.filter((entry) => entry.tab === tab);

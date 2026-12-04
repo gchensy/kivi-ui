@@ -241,11 +241,16 @@ def score(version_id: uuid.UUID, body: ScoreIn, request: Request, user: CurrentU
     return job
 
 
-def _current_cutoffs(db: Db, code: str) -> list[dict[str, Any]]:
-    """Decline rules of online strategies on this model's score, with their whole-point threshold."""
+def _current_cutoffs(db: Db, code: str, score: pd.Series) -> list[dict[str, Any]]:
+    """Decline lines of online strategies on this model's score, with their whole-point threshold.
+
+    A ``between`` band is a plain line when it reaches the end of the scores in `score`.
+    """
+    lowest, highest = float(score.min()), float(score.max())
     found = []
     for version in db.scalars(select(StrategyVersion).where(StrategyVersion.status == "online")).unique():
-        for rule in cutoff.current_rules(Definition.model_validate(version.definition), code):
+        definition = Definition.model_validate(version.definition)
+        for rule in cutoff.current_rules(definition, code, lowest=lowest, highest=highest):
             found.append({"strategy": version.strategy.code, "version": version.version, **rule})
     return found
 
@@ -288,7 +293,7 @@ def cutoffs(version_id: uuid.UUID, body: CutoffIn, _: CurrentUser, db: Db) -> di
         values[role] = series
     score = model_samples.scores(version, sample)["score"]
 
-    current = _current_cutoffs(db, version.model.code)
+    current = _current_cutoffs(db, version.model.code, score)
     thresholds = [
         *cutoff.quantile_thresholds(score, body.cutoffs),
         *body.thresholds,

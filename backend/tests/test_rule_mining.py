@@ -364,3 +364,142 @@ def test_only_the_returned_candidates_are_measured():
     assert every["total"] == len(every["candidates"]) >= 3
     first = mining.mine(frame, y, ["income", "年龄"], min_lift=1.0, limit=2)
     assert first["total"] == every["total"] and first["candidates"] == every["candidates"][:2]
+
+
+# ---- Special codes ------------------------------------------------------------------------------
+
+
+def test_a_rule_leaves_out_the_special_codes_on_its_risky_side():
+    low = candidate_rule("bureau", "<=", 520.0, special=[-999.0, 9999.0, 300.5])
+    assert low["when"]["items"] == [
+        {"field": "bureau", "op": "le", "value": 520},
+        {"field": "bureau", "op": "not_in", "value": [-999, 300.5]},
+    ]
+    assert isinstance(low["when"]["items"][1]["value"][0], int)
+    high = candidate_rule("bureau", ">", 520.0, special=[-999.0, 9999.0])
+    assert high["when"]["items"][1] == {"field": "bureau", "op": "not_in", "value": [9999]}
+    # A code that cannot hit is not named; without codes the rule is as before.
+    assert candidate_rule("bureau", ">", 520.0, special=[-999.0])["when"]["items"] == [
+        {"field": "bureau", "op": "gt", "value": 520}
+    ]
+    assert mining.risky_codes("<=", 520.0, [9999.0, -999.0, -1.0]) == [-999.0, -1.0]
+
+    frame = pd.DataFrame({"bureau": [-999.0, 400.0, 520.0, 600.0, 9999.0, np.nan]})
+    for mined, expected in (
+        (low, [False, True, True, False, False, False]),
+        (high, [False, False, False, True, False, False]),
+    ):
+        spec = RuleSpec.model_validate(mined | {"code": "M01"})
+        assert evaluate(Definition(rules=[spec]), frame, Context()).hits["M01"].tolist() == expected
+
+
+def bureau_frame(rows: int = 900, seed: int = 7) -> pd.DataFrame:
+    """A bureau score that falls as risk rises, with -999 for applicants without a bureau record
+    (a risky group) and 9999 for a capped record."""
+    rng = np.random.default_rng(seed)
+    risk = rng.normal(size=rows)
+    frame = pd.DataFrame({"target": (rng.random(rows) < 1 / (1 + np.exp(1.5 - 1.5 * risk))).astype(int)})
+    frame["bureau"] = np.round(650 - 60 * risk + rng.normal(0, 25, rows))
+    frame.loc[rng.random(rows) < 0.15, "bureau"] = -999
+    frame.loc[rng.random(rows) < 0.05, "bureau"] = 9999
+    frame.loc[frame.index % 50 == 0, "bureau"] = np.nan
+    return frame
+
+
+def test_special_codes_stay_out_of_the_fit_and_the_hits():
+    frame = bureau_frame()
+    y = frame.target.astype(float)
+    special = {"bureau": [9999.0, -999.0]}
+    out = mining.mine(frame, y, ["bureau"], min_lift=1.0, special=special)
+    expected = rule_candidates(frame[["bureau"]], y, min_lift=1.0, special=special)
+    assert out["special"] == {"bureau": [-999.0, 9999.0]}
+    assert [c["key"] for c in out["candidates"]] == list(expected.index) and len(expected) > 0
+    coded = frame.bureau.isin([-999, 9999])
+    for c, (_, row) in zip(out["candidates"], expected.iterrows(), strict=True):
+        assert (c["hits"], c["bad"]) == (row.hits, row.event)
+        # Every threshold lies among real scores: -999 is on the low side, 9999 on the high.
+        assert c["special"] == ([-999.0] if c["operator"] == "<=" else [9999.0])
+        spec = RuleSpec.model_validate(c["rule"] | {"code": "M01"})
+        hits = evaluate(Definition(rules=[spec]), frame, Context()).hits["M01"]
+        assert hits.sum() == c["hits"] and not hits[coded].any()
+
+    # Without the codes, -999 reads as the lowest score of all.
+    plain = mining.mine(frame, y, ["bureau"], min_lift=1.0)
+    assert plain["special"] == {}
+    low = next(c for c in plain["candidates"] if c["operator"] == "<=")
+    assert low["hits"] >= (frame.bureau == -999).sum() and low["rule"]["when"]["items"][1:] == []
+
+    # A column whose fitted rows (not missing, not special) hold one class only is skipped.
+    frame["rare"] = np.where(frame.target == 1, -999.0, 1.0)
+    out = mining.mine(frame, y, ["bureau", "rare"], min_lift=1.0, special={"rare": [-999.0]})
+    assert out["skipped"] == [{"column": "rare", "field": "rare", "reason": "one_class"}]
+    assert out["special"] == {}  # codes of a column that is not searched are dropped
+    assert "rare" in mining.mine(frame, y, ["rare"], min_lift=0)["columns"]
+
+
+def test_mining_picks_columns_and_reads_special_codes_from_indicators(users, whitelist):
+    frame = mining_frame().join(bureau_frame(rows=600, seed=11)[["bureau"]])
+    dataset = upload(users.ana, frame.to_csv(index=False).encode()).json()
+    sql = {c["name"]: c["column_name"] for c in dataset["columns"]}
+    _, v1 = first_draft(users.ana)
+    put(users.ana, v1, rule("W01", cond("phone", "in_list", "WL_PHONE"), decision="pass", terminal=True))
+
+    # The bureau indicator's default scheme says -999 is special.
+    imported = users.ana.post(
+        f"{API}/indicators/import", json={"dataset_id": dataset["id"], "columns": ["bureau"]}
+    )
+    assert imported.status_code == 201, imported.json()
+    bureau = imported.json()[0]
+    spec = {"method": "quantile", "bins": 5, "special": [-999]}
+    scheme = users.ana.post(f"{API}/indicators/{bureau['id']}/schemes", json={"name": "codes", "spec": spec})
+    assert scheme.status_code == 201, scheme.json()
+
+    response = users.bob.get(f"{API}/strategy-versions/{v1['id']}/mine/columns?dataset_id={dataset['id']}")
+    assert response.status_code == 200, response.json()
+    columns = {c["column"]: c for c in response.json()}
+    # Numeric features in the dataset's order; the watchlisted phone is not searched by default.
+    assert list(columns) == ["income", sql["年龄"], "phone", "bureau"]
+    assert columns["bureau"] == {
+        "column": "bureau",
+        "field": "bureau",
+        "label": bureau["name"],
+        "label_en": None,
+        "special": [-999.0],
+        "default": True,
+    }
+    assert columns["phone"]["default"] is False and columns["phone"]["special"] == []
+    assert columns[sql["年龄"]]["field"] == "年龄"
+    missing = users.bob.get(f"{API}/strategy-versions/{v1['id']}/mine/columns?dataset_id={MISSING}")
+    assert missing.status_code == 404
+
+    # The default search uses the indicator's codes.
+    out = mine(users.bob, v1, dataset_id=dataset["id"], min_lift=1.0).json()
+    assert sorted(out["columns"]) == sorted(["income", sql["年龄"], "bureau"])
+    assert out["special"] == {"bureau": [-999.0]}
+
+    # A picked column with the request's codes on top of the indicator's.
+    out = mine(
+        users.bob, v1, dataset_id=dataset["id"], columns=["bureau"], special=[9999], min_lift=1.0
+    ).json()
+    assert out["columns"] == ["bureau"] and out["special"] == {"bureau": [-999.0, 9999.0]}
+    expected = rule_candidates(
+        frame[["bureau"]], labels(frame), min_lift=1.0, special={"bureau": [-999.0, 9999.0]}
+    )
+    candidates = out["candidates"]
+    assert [c["key"] for c in candidates] == list(expected.index) and len(candidates) > 0
+    assert all(c["rule"]["when"]["items"][1]["op"] == "not_in" for c in candidates)
+
+    # Saved to the draft, the mined rules backtest to the candidates' hits: no special row hits.
+    mined = [c["rule"] | {"code": f"M{i:02d}"} for i, c in enumerate(candidates)]
+    assert put(users.ana, v1, *mined).status_code == 200
+    backtest = users.ana.post(
+        f"{API}/strategy-versions/{v1['id']}/backtest", json={"dataset_id": dataset["id"]}
+    )
+    hits = {r["code"]: r["hits"] for r in backtest.json()["backtest"]["summary"]["rules"]}
+    assert [hits[f"M{i:02d}"] for i in range(len(candidates))] == [c["hits"] for c in candidates]
+
+    for bad in (["-999?"], [1e16], list(range(21))):
+        response = users.bob.post(
+            f"{API}/strategy-versions/{v1['id']}/mine", json={"dataset_id": dataset["id"], "special": bad}
+        )
+        assert response.status_code == 422, bad

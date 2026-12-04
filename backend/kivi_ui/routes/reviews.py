@@ -11,7 +11,7 @@ from sqlalchemy import select
 from ..config import get_settings
 from ..data_schemas import Person
 from ..deps import AdminUser, Db
-from ..models import ModelVersion, StrategyVersion
+from ..models import ModelVersion, RiskModel, Strategy, StrategyVersion, User
 
 router = APIRouter(tags=["reviews"])
 
@@ -34,25 +34,54 @@ def list_reviews(user: AdminUser, db: Db) -> list[ReviewItem]:
 
     Under the four-eyes rule a version's author and submitter cannot approve
     it, so it waits in someone else's inbox instead.
+
+    Every administrator's bell polls this, so it reads only the columns it returns, in one query
+    per kind: a version row also holds the whole training result or rule definition.
     """
     four_eyes = get_settings().require_four_eyes
     items: list[ReviewItem] = []
-    for kind, table in (("model", ModelVersion), ("strategy", StrategyVersion)):
-        for version in db.scalars(select(table).where(table.status == "in_review")).unique():
-            if four_eyes and user.id in {version.created_by, version.submitted_by}:
-                continue
-            parent = version.model if kind == "model" else version.strategy
+    for kind, table, parent, link in (
+        ("model", ModelVersion, RiskModel, ModelVersion.model_id),
+        ("strategy", StrategyVersion, Strategy, StrategyVersion.strategy_id),
+    ):
+        query = (
+            select(
+                table.id,
+                parent.id.label("parent_id"),
+                parent.code,
+                parent.name,
+                parent.name_en,
+                table.version,
+                table.submitted_at,
+                User.id.label("submitter_id"),
+                User.username,
+                User.display_name,
+            )
+            .join(parent, parent.id == link)
+            .outerjoin(User, User.id == table.submitted_by)
+            .where(table.status == "in_review")
+        )
+        if four_eyes:
+            query = query.where(
+                table.created_by.is_distinct_from(user.id), table.submitted_by.is_distinct_from(user.id)
+            )
+        for row in db.execute(query):
+            submitter = (
+                Person(id=row.submitter_id, username=row.username, display_name=row.display_name)
+                if row.submitter_id
+                else None
+            )
             items.append(
                 ReviewItem(
                     kind=kind,
-                    id=version.id,
-                    parent_id=parent.id,
-                    code=parent.code,
-                    name=parent.name,
-                    name_en=parent.name_en,
-                    version=version.version,
-                    submitter=Person.model_validate(version.submitter) if version.submitter else None,
-                    submitted_at=version.submitted_at,
+                    id=row.id,
+                    parent_id=row.parent_id,
+                    code=row.code,
+                    name=row.name,
+                    name_en=row.name_en,
+                    version=row.version,
+                    submitter=submitter,
+                    submitted_at=row.submitted_at,
                 )
             )
     items.sort(key=lambda item: (item.submitted_at is None, item.submitted_at or datetime.min))

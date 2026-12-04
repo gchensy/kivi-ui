@@ -249,29 +249,37 @@ function TrainingProgress({ training }: { training: VersionDetail["training"] })
 
 type Period = "all" | "train" | "oot" | "custom";
 
-/** A rule that declines on the model's score alone: the one a new cut-off should replace. */
-function scoreRule(rule: RuleSpec, code: string): boolean {
-  const [only, ...rest] = rule.when.items;
+/**
+ * The rule that draws a strategy's decline line on the model's score alone, which a new cut-off
+ * replaces: a reject rule on `score lt`, `le` or `between`, or, when the default decision is
+ * reject, a pass rule on `score ge`, `gt` or `between` (what it does not pass is declined).
+ */
+function scoreLine(definition: StrategyDefinition, code: string): RuleSpec | null {
   return (
-    rule.enabled &&
-    rule.decision === "reject" &&
-    !rest.length &&
-    !!only &&
-    "field" in only &&
-    only.field === `model:${code}.score` &&
-    (only.op === "lt" || only.op === "le")
+    definition.rules.find((rule) => {
+      const [only, ...rest] = rule.when.items;
+      if (!rule.enabled || rest.length || !only || !("field" in only) || only.field !== `model:${code}.score`) return false;
+      if (rule.decision === "reject") return only.op === "lt" || only.op === "le" || only.op === "between";
+      return rule.decision === "pass" && definition.default_decision === "reject" && (only.op === "ge" || only.op === "gt" || only.op === "between");
+    }) ?? null
   );
 }
 
-/** `definition` with `score < x` as a decline rule: replacing `replace`'s condition, or appended. */
+/**
+ * `definition` with its decline line at `x`. A replaced rule keeps its decision: a reject rule
+ * rejects `score < x`, a pass rule passes `score ≥ x`. An added rule rejects `score < x`.
+ */
 function withCutoff(definition: StrategyDefinition, code: string, x: number, replace: string | null): { definition: StrategyDefinition; rule: string } {
-  const when = { mode: "all" as const, items: [{ field: `model:${code}.score`, op: "lt" as const, value: x }] };
-  const names = { name: `评分 < ${x}`, name_en: `Score below ${x}` };
-  if (replace && definition.rules.some((r) => r.code === replace)) {
-    return { definition: { ...definition, rules: definition.rules.map((r) => (r.code === replace ? { ...r, ...names, when } : r)) }, rule: replace };
+  const line = (op: "lt" | "ge") => ({ mode: "all" as const, items: [{ field: `model:${code}.score`, op, value: x }] });
+  const reject = { name: `评分 < ${x}`, name_en: `Score below ${x}`, when: line("lt") };
+  const pass = { name: `评分 ≥ ${x}`, name_en: `Score at least ${x}`, when: line("ge") };
+  const replaced = replace ? definition.rules.find((r) => r.code === replace) : undefined;
+  if (replaced) {
+    const change = replaced.decision === "pass" ? pass : reject;
+    return { definition: { ...definition, rules: definition.rules.map((r) => (r.code === replaced.code ? { ...r, ...change } : r)) }, rule: replaced.code };
   }
   const rule = nextRuleCode(definition.rules);
-  const added: RuleSpec = { code: rule, ...names, enabled: true, decision: "reject", terminal: false, reason: "LOW_SCORE", when };
+  const added: RuleSpec = { code: rule, ...reject, enabled: true, decision: "reject", terminal: false, reason: "LOW_SCORE" };
   return { definition: { ...definition, rules: [...definition.rules, added] }, rule };
 }
 
@@ -307,7 +315,7 @@ function CutoffRuleModal({ version, threshold, onClose }: { version: VersionDeta
     enabled: !!base,
   });
   const targetVersion = draft?.version ?? Math.max(0, ...versions.map((v) => v.version)) + 1;
-  const existing = source.data?.definition.rules.find((r) => scoreRule(r, version.model.code)) ?? null;
+  const existing = source.data ? scoreLine(source.data.definition, version.model.code) : null;
   const [replace, setReplace] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const code = version.model.code;
@@ -320,7 +328,7 @@ function CutoffRuleModal({ version, threshold, onClose }: { version: VersionDeta
       const target = draft
         ? await api<StrategyVersionDetail>(`/strategy-versions/${draft.id}`)
         : await api<StrategyVersionDetail>(`/strategies/${chosenId}/versions`, { body: { copy_from: base.id } });
-      const keep = target.definition.rules.find((r) => scoreRule(r, code));
+      const keep = scoreLine(target.definition, code);
       const next = withCutoff(target.definition, code, threshold, replace && keep ? keep.code : null);
       return api<StrategyVersionDetail>(`/strategy-versions/${target.id}`, { method: "PUT", body: { definition: next.definition } });
     },
@@ -339,7 +347,7 @@ function CutoffRuleModal({ version, threshold, onClose }: { version: VersionDeta
   const plan =
     base && source.data
       ? (existing && replace
-          ? t("mdl.cutoff.planReplace", { version: targetVersion, rule: existing.code, x: threshold })
+          ? t(existing.decision === "pass" ? "mdl.cutoff.planReplacePass" : "mdl.cutoff.planReplace", { version: targetVersion, rule: existing.code, x: threshold })
           : t("mdl.cutoff.planAdd", { version: targetVersion, rule: nextRuleCode(source.data.definition.rules), x: threshold })) +
         (othersDraft ? ` ${t("mdl.cutoff.draftOf", { name: othersDraft })}` : "")
       : null;
@@ -359,7 +367,7 @@ function CutoffRuleModal({ version, threshold, onClose }: { version: VersionDeta
         )}
         {existing && (
           <Checkbox isSelected={replace} onChange={setReplace}>
-            {t("mdl.cutoff.replace", { rule: existing.code, name: i18n.locale === "en-US" && existing.name_en ? existing.name_en : existing.name })}
+            {t(existing.decision === "pass" ? "mdl.cutoff.replacePass" : "mdl.cutoff.replace", { rule: existing.code, name: i18n.locale === "en-US" && existing.name_en ? existing.name_en : existing.name })}
           </Checkbox>
         )}
         {base && plan && (
@@ -513,7 +521,10 @@ function CutoffPanel({ version }: { version: VersionDetail }) {
                 <span>
                   {t("mdl.cutoff.currentNote", {
                     items: data.current
-                      .map((c) => `${c.strategy} v${c.version} ${c.rule}「${name(c)}」${c.simple ? "" : `（${t("mdl.cutoff.compound")}）`}`)
+                      .map((c) => {
+                        const notes = [c.decision === "pass" ? t("mdl.cutoff.passLine") : null, c.simple ? null : t("mdl.cutoff.compound")].filter(Boolean);
+                        return `${c.strategy} v${c.version} ${c.rule}「${name(c)}」${notes.length ? `（${notes.join(i18n.locale === "en-US" ? ", " : "，")}）` : ""}`;
+                      })
                       .join(i18n.locale === "en-US" ? ", " : "、"),
                   })}
                 </span>

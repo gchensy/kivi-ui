@@ -503,15 +503,20 @@ export interface CutoffRow {
   current: boolean;
 }
 
-/** A decline rule of an online strategy on the model's score. `simple` means it has no other condition. */
+/**
+ * A decline line of an online strategy on the model's score: a reject rule on `lt`, `le` or
+ * `between`, or, under a default reject, a pass rule on `ge`, `gt` or `between`. `simple` means it
+ * declines exactly the scores below `threshold`: no other condition, and a band that reaches the end.
+ */
 export interface CutoffCurrent {
   strategy: string;
   version: number;
   rule: string;
   name: string;
   name_en: string | null;
-  op: "lt" | "le";
-  value: number;
+  decision: "reject" | "pass";
+  op: "lt" | "le" | "ge" | "gt" | "between";
+  value: number | [number, number];
   threshold: number;
   simple: boolean;
 }
@@ -836,7 +841,23 @@ export interface MinedCandidate {
   approval_rate_after: number | null;
   approved_bad_rate_after: number | null;
   overlaps: { code: string; hits: number }[];
+  /** Special codes on the risky side, which the rule leaves out with `not_in`. */
+  special: number[];
   rule: MinedRule;
+}
+
+/** A numeric feature column that rule mining can search, from GET .../mine/columns. */
+export interface MineColumn {
+  /** The SQL name, as MineParams.columns names it. */
+  column: string;
+  /** The field its rules read: the header. */
+  field: string;
+  label: string | null;
+  label_en: string | null;
+  /** Special codes from its indicator's default binning scheme. */
+  special: number[];
+  /** Searched when no columns are named: not an identifier the rules check against a watchlist. */
+  default: boolean;
 }
 
 /** A type, not an interface, so it passes as a JSON request body. */
@@ -847,6 +868,8 @@ export type MineParams = {
   min_hit_rate: number;
   min_lift: number;
   columns?: string[] | null;
+  /** Special codes of every searched column, on top of each column's own. */
+  special?: number[];
 };
 
 export interface MineResult {
@@ -856,6 +879,8 @@ export interface MineResult {
   min_hit_rate: number;
   min_lift: number;
   columns: string[];
+  /** The special codes of each searched column that has some, by SQL name. */
+  special: Record<string, number[]>;
   skipped: { column: string; field: string; reason: "infinite" | "one_class" }[];
   rows: number;
   known: number;

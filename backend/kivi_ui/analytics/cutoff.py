@@ -79,29 +79,62 @@ def decline_threshold(op: str, value: float) -> int:
     return math.ceil(value) if op == "lt" else math.floor(value) + 1
 
 
-def current_rules(definition: Definition, code: str) -> list[dict[str, Any]]:
-    """Enabled decline rules of a version that test ``model:CODE.score`` with ``lt`` or ``le``.
+# How each way of writing a decline line maps to ``score lt`` or ``le``: a reject rule declines
+# what it hits, and a pass rule, when the default decision is reject, declines what it misses.
+# A ``between`` reject rule declines up to its top, a ``between`` pass rule below its bottom.
+REJECT_LINES = {"lt": "lt", "le": "le"}
+PASS_LINES = {"ge": "lt", "gt": "le"}
 
-    ``simple`` says the condition is the rule's only one, so the rule declines exactly the rows
-    below the threshold; otherwise the rule's other conditions change which rows it declines.
+
+def current_rules(
+    definition: Definition, code: str, *, lowest: float | None = None, highest: float | None = None
+) -> list[dict[str, Any]]:
+    """Enabled rules of a version that draw a decline line on ``model:CODE.score``.
+
+    A line is a reject rule on ``score lt X``, ``le X`` or ``between [L, H]``, or, with reject
+    as the default decision, a pass rule on ``score ge X``, ``gt X`` or ``between [L, H]``: the
+    scores it does not pass fall through to the default and are declined.
+
+    ``simple`` says the rule declines exactly the scores below the threshold: the condition is
+    the rule's only one, and a ``between`` reaches the other end of the scores, from `lowest` up
+    or to `highest` (the sample's range, when known). Otherwise the rule's other conditions, or
+    the band's other end, change which rows it declines.
     """
     field = f"model:{code}.score"
     found = []
     for rule in definition.rules:
-        if not rule.enabled or rule.decision != "reject":
+        if not rule.enabled:
+            continue
+        if rule.decision == "reject":
+            lines = REJECT_LINES
+        elif rule.decision == "pass" and definition.default_decision == "reject":
+            lines = PASS_LINES
+        else:
             continue
         every = list(conditions(rule.when))
         for c in every:
-            if c.field == field and c.op in ("lt", "le") and isinstance(c.value, int | float):
-                found.append(
-                    {
-                        "rule": rule.code,
-                        "name": rule.name,
-                        "name_en": rule.name_en,
-                        "op": c.op,
-                        "value": c.value,
-                        "threshold": decline_threshold(c.op, float(c.value)),
-                        "simple": len(every) == 1,
-                    }
-                )
+            if c.field != field:
+                continue
+            if c.op in lines and isinstance(c.value, int | float):
+                op, value, covers = lines[c.op], float(c.value), True
+            elif c.op == "between":
+                low, high = c.value
+                if rule.decision == "reject":
+                    op, value, covers = "le", high, lowest is not None and low <= lowest
+                else:
+                    op, value, covers = "lt", low, highest is not None and high >= highest
+            else:
+                continue
+            found.append(
+                {
+                    "rule": rule.code,
+                    "name": rule.name,
+                    "name_en": rule.name_en,
+                    "decision": rule.decision,
+                    "op": c.op,
+                    "value": c.value,
+                    "threshold": decline_threshold(op, value),
+                    "simple": len(every) == 1 and covers,
+                }
+            )
     return found

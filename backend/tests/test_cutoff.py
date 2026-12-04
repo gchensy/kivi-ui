@@ -262,6 +262,7 @@ def test_the_cut_off_of_an_online_strategy_is_marked(setup):
             "rule": "R01",
             "name": "rule R01",
             "name_en": "Rule R01",
+            "decision": "reject",
             "op": "lt",
             "value": 560,
             "threshold": 560,
@@ -273,6 +274,7 @@ def test_the_cut_off_of_an_online_strategy_is_marked(setup):
             "rule": "R02",
             "name": "rule R02",
             "name_en": "Rule R02",
+            "decision": "reject",
             "op": "le",
             "value": 600.5,
             "threshold": 601,  # score <= 600.5 declines whole points below 601
@@ -281,6 +283,126 @@ def test_the_cut_off_of_an_online_strategy_is_marked(setup):
     ]
     marked = {r["threshold"] for r in body["cutoffs"] if r["current"]}
     assert marked == {560, 601}
+
+
+def line_rule(code, *items, decision="reject", enabled=True) -> dict:
+    return {
+        "code": code,
+        "name": code,
+        "decision": decision,
+        "enabled": enabled,
+        "when": {"mode": "all", "items": list(items)},
+    }
+
+
+def score_is(op, value) -> dict:
+    return {"field": SCORE, "op": op, "value": value}
+
+
+def lines(default: str, *rules, lowest=None, highest=None) -> list[tuple]:
+    definition = Definition.model_validate({"default_decision": default, "rules": list(rules)})
+    found = cutoff.current_rules(definition, "RETAIL_APP", lowest=lowest, highest=highest)
+    return [(r["rule"], r["decision"], r["threshold"], r["simple"]) for r in found]
+
+
+def test_a_decline_line_is_found_however_it_is_written():
+    # A pass rule declines what it misses, when the default decision is reject.
+    assert lines("reject", line_rule("P01", score_is("ge", 580), decision="pass")) == [
+        ("P01", "pass", 580, True)
+    ]
+    assert lines("reject", line_rule("P01", score_is("gt", 579.5), decision="pass")) == [
+        ("P01", "pass", 580, True)
+    ]
+    east = {"field": "city", "op": "eq", "value": "east"}
+    assert lines("reject", line_rule("P01", score_is("ge", 580), east, decision="pass")) == [
+        ("P01", "pass", 580, False)
+    ]
+    # With another default, a pass rule draws no line; nor does a pass rule on the wrong side.
+    assert lines("pass", line_rule("P01", score_is("ge", 580), decision="pass")) == []
+    assert lines("review", line_rule("P01", score_is("ge", 580), decision="pass")) == []
+    assert lines("reject", line_rule("P01", score_is("lt", 580), decision="pass")) == []
+    assert lines("reject", line_rule("R01", score_is("ge", 580))) == []
+
+    # A between reject rule declines up to its top; it is a plain line when it starts at the bottom.
+    band = line_rule("R01", score_is("between", [300, 549.5]))
+    assert lines("pass", band, lowest=320) == [("R01", "reject", 550, True)]
+    assert lines("pass", band, lowest=300) == [("R01", "reject", 550, True)]
+    assert lines("pass", band, lowest=299) == [("R01", "reject", 550, False)]
+    assert lines("pass", band) == [("R01", "reject", 550, False)]  # the scores' range is unknown
+    # A between pass rule declines below its bottom, plainly when it reaches the top.
+    top = line_rule("P01", score_is("between", [580, 1000]), decision="pass")
+    assert lines("reject", top, highest=990) == [("P01", "pass", 580, True)]
+    assert lines("reject", top, highest=1001) == [("P01", "pass", 580, False)]
+    assert lines(
+        "reject", line_rule("P01", score_is("between", [579.2, 1000]), decision="pass"), highest=900
+    ) == [("P01", "pass", 580, True)]
+
+    # Disabled and review rules draw nothing; every line of a version is listed.
+    assert lines(
+        "reject",
+        line_rule("R01", score_is("lt", 500), enabled=False),
+        line_rule("R02", score_is("lt", 500), decision="review"),
+        line_rule("R03", score_is("le", 520)),
+        line_rule("P01", score_is("ge", 560), decision="pass"),
+    ) == [("R03", "reject", 521, True), ("P01", "pass", 560, True)]
+
+
+def test_pass_and_between_lines_of_online_strategies_are_marked(setup, db):
+    ana, root = setup.ana, setup.root
+    for c, action in ((ana, "submit"), (root, "approve"), (root, "online")):
+        act(c, "model-versions", setup.version, action)
+    _, x, y, score = scored(db, setup.dataset, setup.version)
+    low, middle = int(score.min()), int(score.median())
+
+    def online(code: str, definition: dict) -> None:
+        strategy = ana.post(f"{API}/strategies", json={"code": code, "name": code}).json()
+        draft = strategy["versions"][0]
+        saved = ana.put(f"{API}/strategy-versions/{draft['id']}", json={"definition": definition})
+        assert saved.status_code == 200, saved.json()
+        for c, action in ((ana, "submit"), (root, "approve"), (root, "online")):
+            act(c, "strategy-versions", draft, action)
+
+    # Approve from the median up, decline the rest by default.
+    approve = {
+        "default_decision": "reject",
+        "rules": [line_rule("P01", score_is("ge", middle), decision="pass")],
+    }
+    online("approve_up", approve)
+    # Decline a band that starts below every score: a line at 'low + 10'.
+    band = {"rules": [line_rule("R01", score_is("between", [low - 50, low + 9.5]))]}
+    online("band", band)
+
+    body = run(ana, setup.version, cutoffs=4).json()
+    found = {(c["strategy"], c["rule"]): c for c in body["current"]}
+    assert found[("APPROVE_UP", "P01")] | {"strategy": None} == {
+        "strategy": None,
+        "version": 1,
+        "rule": "P01",
+        "name": "P01",
+        "name_en": None,
+        "decision": "pass",
+        "op": "ge",
+        "value": middle,
+        "threshold": middle,
+        "simple": True,
+    }
+    line = found[("BAND", "R01")]
+    assert (line["op"], line["value"], line["threshold"], line["simple"]) == (
+        "between",
+        [low - 50, low + 9.5],
+        low + 10,
+        True,
+    )
+    assert {r["threshold"] for r in body["cutoffs"] if r["current"]} == {middle, low + 10}
+
+    # The engine declines exactly the rows the table counts at each line.
+    v = setup.version
+    ctx = Context(models={"RETAIL_APP": ModelRuntime("RETAIL_APP", v["id"], v["version"], v["result"])})
+    rows = {r["threshold"]: r for r in body["cutoffs"]}
+    for definition, threshold in ((approve, middle), (band, low + 10)):
+        declined = evaluate(Definition.model_validate(definition), x, ctx).decision == "reject"
+        assert int(declined.sum()) == rows[threshold]["declined"]
+        assert int(y[~declined].sum()) == rows[threshold]["approved_bad"]
 
 
 @pytest.mark.parametrize(

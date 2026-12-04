@@ -12,7 +12,7 @@ import {
   RiSendPlaneLine,
   RiShutDownLine,
 } from "@remixicon/react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -23,6 +23,7 @@ import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Input } from "@/components/base/input/input";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/base/tabs/tabs";
+import { Tag, TagGroup } from "@/components/base/tag-group/tag-group";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { toast } from "@/components/base/toast/toast";
 import { PageHeader } from "@/components/kivi/app-shell";
@@ -38,10 +39,11 @@ import { ScoreReasons } from "@/components/kivi/score-reasons";
 import { SelectField } from "@/components/kivi/select-field";
 import { ErrorState, PageSkeleton } from "@/components/kivi/states";
 import { api, ApiError, errorMessage } from "@/lib/api";
+import { parseNumbers } from "@/lib/datasets";
 import { useI18n } from "@/lib/i18n/provider";
 import { indicatorName } from "@/lib/indicators";
 import { useDatasets, useFieldOptions, useMe, useStrategy, useStrategyVersion } from "@/lib/queries";
-import type { BacktestSummary, Decision, DecisionResult, MinedCandidate, MineParams, MineResult, RuleSpec, StrategyDefinition, StrategyVersionDetail } from "@/lib/types";
+import type { BacktestSummary, Decision, DecisionResult, MineColumn, MinedCandidate, MineParams, MineResult, RuleSpec, StrategyDefinition, StrategyVersionDetail } from "@/lib/types";
 import { cx } from "@/utils/cx";
 
 type Action = "submit" | "approve" | "reject" | "online" | "retire";
@@ -359,53 +361,80 @@ function MineNumber({ label, value, onChange, integer, className }: { label: str
   );
 }
 
+const codesText = (codes: number[]) => codes.join(", ");
+
+/** The last search, kept by the page so the tab shows it, and its settings, after a tab switch. */
+interface Mined {
+  result: MineResult;
+  params: MineParams;
+}
+
 /** Rule mining: kivi.rules candidates for the saved rules, added to the draft as ordinary rules. */
 function MiningPanel({
   version,
   draft,
   dirty,
-  result,
+  mined,
   onResult,
   onAdd,
 }: {
   version: StrategyVersionDetail;
   draft: StrategyDefinition;
   dirty: boolean;
-  result: MineResult | null;
-  onResult: (r: MineResult) => void;
+  mined: Mined | null;
+  onResult: (mined: Mined) => void;
   onAdd: (rules: RuleSpec[]) => void;
 }) {
   const i18n = useI18n();
   const { t } = i18n;
   const datasets = useDatasets();
   const labelled = (datasets.data ?? []).filter((d) => d.target_column && d.source !== "score");
+  const result = mined?.result ?? null;
   const [datasetId, setDatasetId] = useState(result?.dataset.id ?? version.backtest.dataset?.id ?? "");
+  // null follows the server's default columns; a set is the user's own pick.
+  const [chosenColumns, setChosenColumns] = useState<Set<string> | null>(mined?.params.columns ? new Set(mined.params.columns) : null);
+  const [specialText, setSpecialText] = useState(codesText(mined?.params.special ?? []));
+  const columnsQuery = useQuery({
+    queryKey: ["strategy-versions", version.id, "mine-columns", datasetId],
+    queryFn: ({ signal }) => api<MineColumn[]>(`/strategy-versions/${version.id}/mine/columns?dataset_id=${datasetId}`, { signal }),
+    enabled: !!datasetId,
+  });
+  const columnOptions = columnsQuery.data ?? [];
+  const selectedColumns = chosenColumns ?? new Set(columnOptions.filter((c) => c.default).map((c) => c.column));
+  const columnName = (c: MineColumn) => (i18n.locale === "en-US" ? (c.label_en ?? c.label ?? c.field) : (c.label ?? c.field));
   const [method, setMethod] = useState<"tree" | "ks">(result?.method ?? "tree");
   const [maxBins, setMaxBins] = useState(String(result?.max_bins ?? 5));
   const [minHitRate, setMinHitRate] = useState(String(result ? Number((result.min_hit_rate * 100).toFixed(4)) : 1));
   const [minLift, setMinLift] = useState(String(result?.min_lift ?? 2));
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [decision, setDecision] = useState<Decision>("reject");
-  const [invalid, setInvalid] = useState(false);
+  const [invalid, setInvalid] = useState<string | null>(null);
   useEffect(() => {
     if (!datasetId && labelled.length) setDatasetId(labelled.find((d) => d.date_column)?.id ?? labelled[0].id);
   }, [datasetId, labelled]);
   const run = useMutation({
     mutationFn: (body: MineParams) => api<MineResult>(`/strategy-versions/${version.id}/mine`, { body }),
-    onSuccess: (r) => {
+    onSuccess: (r, params) => {
       setPicked(new Set());
-      onResult(r);
+      onResult({ result: r, params });
     },
   });
   const submit = () => {
     const numbers = [maxBins, minHitRate, minLift].map((text) => (text.trim() === "" ? Number.NaN : Number(text)));
     const [bins, hitRate, lift] = numbers;
+    const special = parseNumbers(specialText);
     if (!Number.isInteger(bins) || bins < 2 || bins > 20 || !(hitRate >= 0 && hitRate <= 100) || !(lift >= 0 && lift <= 100)) {
-      setInvalid(true);
+      setInvalid(t("stg.mineInvalid"));
       return;
     }
-    setInvalid(false);
-    run.mutate({ dataset_id: datasetId, method, max_bins: bins, min_hit_rate: hitRate / 100, min_lift: lift });
+    if (special.length > 20) {
+      setInvalid(t("stg.mineSpecialTooMany"));
+      return;
+    }
+    setInvalid(null);
+    // The columns in the dataset's order; before the list loads, the server's default.
+    const columns = columnsQuery.data ? columnOptions.filter((c) => selectedColumns.has(c.column)).map((c) => c.column) : null;
+    run.mutate({ dataset_id: datasetId, method, max_bins: bins, min_hit_rate: hitRate / 100, min_lift: lift, columns, special });
   };
   /** Mining's own codes first, then the shared error messages. */
   const explain = (error: ApiError) => {
@@ -414,7 +443,7 @@ function MiningPanel({
     return text !== key ? text : errorMessage(error, t);
   };
   const failure = (() => {
-    if (invalid) return t("stg.mineInvalid");
+    if (invalid) return invalid;
     if (!run.error) return null;
     return run.error instanceof ApiError ? explain(run.error) : errorMessage(run.error, t);
   })();
@@ -440,11 +469,26 @@ function MiningPanel({
   const name = (c: MinedCandidate) => (i18n.locale === "en-US" ? c.rule.name_en ?? c.rule.name : c.rule.name);
   const maxHitRate = Math.max(...candidates.map((c) => c.hit_rate ?? 0), 0.0001);
   const base = result?.baseline;
+  const noColumns = !!columnsQuery.data && selectedColumns.size === 0;
+  // Special codes per searched field, named as the picker names them.
+  const specialItems = Object.entries(result?.special ?? {}).map(([column, codes]) => {
+    const option = columnOptions.find((c) => c.column === column);
+    return `${option ? columnName(option) : column} ${codesText(codes)}`;
+  });
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-end gap-3">
-        <SelectField className="w-[280px]" label={t("stg.dataset")} value={datasetId} onChange={setDatasetId} options={labelled.map((d) => ({ id: d.id, label: d.name }))} />
+        <SelectField
+          className="w-[280px]"
+          label={t("stg.dataset")}
+          value={datasetId}
+          onChange={(id) => {
+            setDatasetId(id);
+            setChosenColumns(null);
+          }}
+          options={labelled.map((d) => ({ id: d.id, label: d.name }))}
+        />
         <div className="flex flex-col gap-1.5">
           <span className="text-body-medium text-text-secondary">{t("stg.mineMethod")}</span>
           <SegmentedControl aria-label={t("stg.mineMethod")} selectedKeys={new Set([method])} onSelectionChange={(keys) => setMethod(([...keys][0] as "tree" | "ks") ?? "tree")}>
@@ -455,11 +499,51 @@ function MiningPanel({
         <MineNumber className="w-[140px]" label={t("stg.mineMaxBins")} value={maxBins} onChange={setMaxBins} integer />
         <MineNumber className="w-[140px]" label={t("stg.mineMinHitRate")} value={minHitRate} onChange={setMinHitRate} />
         <MineNumber className="w-[120px]" label={t("stg.mineMinLift")} value={minLift} onChange={setMinLift} />
-        <Button leadingIcon={RiPlayLine} disabled={!datasetId || run.isPending} onClick={submit}>
+        <div className="flex w-[180px] flex-col gap-1.5">
+          <span className="text-body-medium text-text-secondary">{t("stg.mineSpecial")}</span>
+          <Input aria-label={t("stg.mineSpecial")} placeholder={t("stg.mineSpecialPlaceholder")} inputDir="ltr" value={specialText} onChange={setSpecialText} />
+        </div>
+        <Button leadingIcon={RiPlayLine} disabled={!datasetId || run.isPending || noColumns} onClick={submit}>
           {run.isPending ? t("stg.mineRunning") : t("stg.mineRun")}
         </Button>
       </div>
-      <FormError message={failure} />
+      {datasetId && (
+        <div className="flex flex-col gap-2 rounded-xl bg-background-primary-default p-3 shadow-card">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-body-medium text-text-secondary">{t("stg.mineColumns")}</span>
+            {columnsQuery.data && (
+              <span className="text-caption-1-regular text-text-tertiary tabular-nums">{t("stg.mineColumnsPicked", { n: selectedColumns.size, total: columnOptions.length })}</span>
+            )}
+            <span className="ms-auto flex gap-1">
+              <Button size="small" variant="ghost" disabled={!columnsQuery.data} onClick={() => setChosenColumns(null)}>{t("stg.mineColumnsDefault")}</Button>
+              <Button size="small" variant="ghost" disabled={!columnsQuery.data} onClick={() => setChosenColumns(new Set(columnOptions.map((c) => c.column)))}>{t("stg.mineColumnsAll")}</Button>
+              <Button size="small" variant="ghost" disabled={!columnsQuery.data} onClick={() => setChosenColumns(new Set())}>{t("stg.mineColumnsNone")}</Button>
+            </span>
+          </div>
+          {columnsQuery.error ? (
+            <FormError message={errorMessage(columnsQuery.error, t)} />
+          ) : (
+            <TagGroup
+              aria-label={t("stg.mineColumns")}
+              size="small"
+              selectionMode="multiple"
+              selectedKeys={selectedColumns}
+              onSelectionChange={(keys) => setChosenColumns(new Set(keys === "all" ? columnOptions.map((c) => c.column) : [...keys].map(String)))}
+              items={columnOptions}
+              emptyState={columnsQuery.data ? t("stg.mineColumnsEmpty") : t("stg.mineColumnsLoading")}
+              hint={t("stg.mineColumnsHint")}
+            >
+              {(c) => (
+                <Tag id={c.column} textValue={columnName(c)}>
+                  {columnName(c)}
+                  {c.special.length > 0 && ` · ${t("stg.mineSpecialTag", { codes: codesText(c.special) })}`}
+                </Tag>
+              )}
+            </TagGroup>
+          )}
+        </div>
+      )}
+      <FormError message={failure ?? (noColumns ? t("stg.mineNoColumns") : null)} />
       {dirty && (
         <p className="flex items-start gap-2 rounded-xl bg-status-yellow-background px-3 py-2 text-body-2-regular text-status-yellow-text">
           <RiErrorWarningLine className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -470,8 +554,9 @@ function MiningPanel({
         <p className="rounded-xl bg-background-primary-default py-10 text-center text-body-regular text-text-tertiary">{t("stg.mineEmpty")}</p>
       ) : (
         <>
-          <span className="text-body-2-regular text-text-tertiary">
-            {t("stg.mineSummary", { dataset: result.dataset.name, columns: result.columns.length, seconds: result.seconds })}
+          <span className="flex flex-col gap-0.5 text-body-2-regular text-text-tertiary">
+            <span>{t("stg.mineSummary", { dataset: result.dataset.name, columns: result.columns.length, seconds: result.seconds })}</span>
+            {specialItems.length > 0 && <span>{t("stg.mineSpecialNote", { items: specialItems.join(i18n.locale === "en-US" ? "; " : "；") })}</span>}
           </span>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <MineTile label={t("stg.mineRows")} value={i18n.num(result.rows)} />
@@ -550,6 +635,7 @@ function MiningPanel({
                               </span>
                               <code className="whitespace-nowrap font-mono text-caption-2-regular text-text-tertiary" dir="ltr">
                                 {condition.field} {c.op === "gt" ? ">" : "≤"} {String(condition.value)}
+                                {c.special.length > 0 && ` · ${t("stg.mineExcludes", { codes: codesText(c.special) })}`}
                               </code>
                             </span>
                           </td>
@@ -640,7 +726,7 @@ export default function StrategyVersionPage() {
   const [action, setAction] = useState<Action | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [tab, setTab] = useState("rules");
-  const [mined, setMined] = useState<MineResult | null>(null);
+  const [mined, setMined] = useState<Mined | null>(null);
   useEffect(() => {
     if (version) setDraft(version.definition);
   }, [version]);
@@ -728,7 +814,7 @@ export default function StrategyVersionPage() {
                 version={version}
                 draft={draft}
                 dirty={dirty}
-                result={mined}
+                mined={mined}
                 onResult={setMined}
                 onAdd={(rules) => {
                   setDraft({ ...draft, rules: [...draft.rules, ...rules] });

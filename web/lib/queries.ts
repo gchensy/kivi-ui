@@ -62,17 +62,6 @@ export function useAlerts(params: URLSearchParams) {
   });
 }
 
-/** Unresolved alert counts for the sidebar badge, refreshed every minute. */
-export function useAlertCounts(enabled = true) {
-  return useQuery({
-    queryKey: ["alerts", "counts"],
-    queryFn: ({ signal }) => api<AlertPage>("/alerts?status=active&size=1", { signal }),
-    select: (page) => page.counts,
-    refetchInterval: 60_000,
-    enabled,
-  });
-}
-
 export function useSignOut() {
   const client = useQueryClient();
   const router = useRouter();

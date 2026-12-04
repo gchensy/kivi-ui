@@ -4,9 +4,14 @@
 has a high bad rate. Each candidate is measured against the version's current decisions
 (what it would newly reject, with `kivi.rules.rule_set_table`) and converted into the rule
 language, so the editor, backtests and the decision API treat it like any hand-written rule.
+
+A column's special codes (``-999`` for "no record") are not amounts: kivi leaves them out of
+the fit and out of every hit, and a rule whose risky side holds a code says ``not_in`` for it,
+so it hits in the engine exactly the rows kivi counted.
 """
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -64,22 +69,41 @@ def reason_code(field: str, op: str) -> str:
     return f"{stem}_{'HIGH' if op == 'gt' else 'LOW'}"
 
 
+def _exact(value: float) -> float | int:
+    """An integral float as an int, so a rule reads ``25`` and ``-999`` rather than ``25.0``."""
+    value = float(value)
+    return int(value) if value.is_integer() else value
+
+
+def risky_codes(operator: str, threshold: float, special: Iterable[float] = ()) -> list[float]:
+    """The special codes on the side of the threshold that the rule hits, lowest first."""
+    side = (lambda code: code > threshold) if operator == ">" else (lambda code: code <= threshold)
+    return sorted({float(code) for code in special if side(float(code))})
+
+
 def candidate_rule(
-    field: str, operator: str, threshold: float, label: str | None = None, label_en: str | None = None
+    field: str,
+    operator: str,
+    threshold: float,
+    label: str | None = None,
+    label_en: str | None = None,
+    special: Iterable[float] = (),
 ) -> dict[str, Any]:
     """A rule-language rule, without its code, for ``field <operator> threshold``.
 
     ``>`` becomes ``gt`` and ``<=`` becomes ``le``; missing values hit neither, as in kivi.
     The threshold is kept exact (an integral float becomes an int) so the rule hits exactly the
-    rows the candidate counted; only the names round it for display.
+    rows the candidate counted; only the names round it for display. Special codes on the risky
+    side, like ``-999`` under ``le 3``, are left out with a ``not_in`` condition, as kivi left
+    them out of the hits; codes on the other side cannot hit and are not named.
     """
     if operator not in OPS:
         raise MiningError("bad_operator", f"Unknown operator {operator}", operator=operator)
     op = OPS[operator]
-    value: float | int = float(threshold)
-    if value.is_integer():
-        value = int(value)
     shown = f"{SIGNS[op]} {format_threshold(threshold)}"
+    items: list[dict[str, Any]] = [{"field": field, "op": op, "value": _exact(threshold)}]
+    if codes := risky_codes(operator, threshold, special):
+        items.append({"field": field, "op": "not_in", "value": [_exact(code) for code in codes]})
     return {
         "name": f"{label or field} {shown}"[:128],
         "name_en": f"{label_en or label or field} {shown}"[:128],
@@ -87,25 +111,27 @@ def candidate_rule(
         "decision": "reject",
         "terminal": False,
         "reason": reason_code(field, op),
-        "when": {"mode": "all", "items": [{"field": field, "op": op, "value": value}]},
+        "when": {"mode": "all", "items": items},
     }
 
 
 def searchable(
-    frame: pd.DataFrame, y: pd.Series, columns: list[str]
+    frame: pd.DataFrame, y: pd.Series, columns: list[str], special: dict[str, list[float]] | None = None
 ) -> tuple[list[str], list[tuple[str, str]]]:
     """Columns that kivi can fit, and the others with the reason.
 
     kivi refuses infinite values in any row, labelled or not, so such a column is ``infinite``;
-    one whose labelled rows lack goods or bads is ``one_class``.
+    one whose labelled rows lack goods or bads once missing values and special codes are left
+    out, as kivi leaves them out of the fit, is ``one_class``.
     """
     known = y.notna()
+    special = special or {}
     kept, skipped = [], []
     for column in columns:
         x = pd.to_numeric(frame[column], errors="coerce")
-        if np.isinf(x).any():
+        if np.isinf(x).any():  # special codes are finite, so they never excuse an infinity
             skipped.append((column, "infinite"))
-        elif y[known & x.notna()].nunique() < 2:
+        elif y[known & x.notna() & ~x.isin(special.get(column, []))].nunique() < 2:
             skipped.append((column, "one_class"))
         else:
             kept.append(column)
@@ -128,6 +154,7 @@ def mine(
     min_lift: float = 2.0,
     labels: dict[str, tuple[str | None, str | None]] | None = None,
     fields: dict[str, str] | None = None,
+    special: dict[str, list[float]] | None = None,
     existing: Evaluation | None = None,
     terminal: set[str] | None = None,
     limit: int | None = None,
@@ -135,21 +162,31 @@ def mine(
     """Candidates sorted by lift, each with its rule and, given `existing`, its effect on the version.
 
     `columns` are searched by name; `fields` maps each to the field its rules read (see
-    `rule_fields`), and `labels` to its display names. `existing` is the version evaluated on the
+    `rule_fields`), `labels` to its display names and `special` to its special codes, which
+    are kept out of the fit and the hits. `existing` is the version evaluated on the
     same rows. Rows it rejects or reviews are already covered, and rows a terminal rule passed
     (a whitelist) cannot be changed by a new rule, so a candidate's ``new_hits`` are its hits
     among the rows the version passes today. Only the first `limit` candidates are measured
     and returned; ``total`` counts them all.
     """
     labels, fields = labels or {}, fields or {}
-    kept, dropped = searchable(frame, y, columns)
+    special = {c: sorted({float(v) for v in codes}) for c, codes in (special or {}).items() if codes}
+    kept, dropped = searchable(frame, y, columns, special)
     skipped = [{"column": c, "field": fields.get(c, c), "reason": reason} for c, reason in dropped]
     if not kept:
         raise MiningError("no_numeric_columns", "No numeric column that kivi can search", skipped=skipped)
+    # kivi refuses codes of a column it does not search.
+    special = {c: special[c] for c in kept if c in special}
     numbers = frame[kept].apply(pd.to_numeric, errors="coerce")
     try:
         table = rule_candidates(
-            numbers, y, method=method, max_bins=max_bins, min_hit_rate=min_hit_rate, min_lift=min_lift
+            numbers,
+            y,
+            method=method,
+            max_bins=max_bins,
+            min_hit_rate=min_hit_rate,
+            min_lift=min_lift,
+            special=special or None,
         )
     except ValueError as exc:
         raise MiningError("mining_failed", str(exc)) from exc
@@ -157,7 +194,11 @@ def mine(
     if limit is not None:
         table = table.iloc[:limit]
 
-    hits = apply_rules(numbers, table) if len(table) else pd.DataFrame(index=frame.index)
+    hits = (
+        apply_rules(numbers, table, special=special or None)
+        if len(table)
+        else pd.DataFrame(index=frame.index)
+    )
     baseline = None
     blocked = locked = None
     if existing is not None:
@@ -176,6 +217,7 @@ def mine(
         column, operator, threshold = row["variable"], row["operator"], float(row["threshold"])
         field = fields.get(column, column)
         label, label_en = labels.get(column, (None, None))
+        codes = special.get(column, [])
         hit = hits[key].to_numpy()
         item: dict[str, Any] = {
             "key": str(key),
@@ -198,7 +240,8 @@ def mine(
             "approval_rate_after": None,
             "approved_bad_rate_after": None,
             "overlaps": [],
-            "rule": candidate_rule(field, operator, threshold, label, label_en),
+            "special": risky_codes(operator, threshold, codes),
+            "rule": candidate_rule(field, operator, threshold, label, label_en, codes),
         }
         if existing is not None:
             effective = hit & ~locked
@@ -225,6 +268,7 @@ def mine(
     known = y.notna()
     return {
         "columns": kept,
+        "special": special,
         "skipped": skipped,
         "rows": int(len(frame)),
         "known": int(known.sum()),

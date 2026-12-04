@@ -76,7 +76,17 @@ export async function upload<T>(path: string, form: FormData): Promise<T> {
 export function errorMessage(error: unknown, t: (key: string, vars?: Record<string, string | number>) => string): string {
   if (error instanceof ApiError) {
     if (error.code === "validation_error" && error.fields.length) {
-      return error.fields.map((f) => t(`errors.field_${f}`)).join("；");
+      // "thresholds.3" is an item of a list, which shares the list's message. A field without a
+      // message of its own gets the generic one, never its raw key.
+      const texts = error.fields.map((f) => {
+        const key = `errors.field_${f
+          .split(".")
+          .filter((part) => !/^\d+$/.test(part))
+          .join(".")}`;
+        const text = t(key);
+        return text === key ? t("errors.validation_error") : text;
+      });
+      return [...new Set(texts)].join("；");
     }
     const vars = (error.detail && typeof error.detail === "object" ? error.detail : {}) as Record<string, number>;
     const key = `errors.${error.code}`;

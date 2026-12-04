@@ -1,17 +1,16 @@
 "use client";
 
 import { RiMenuLine, RiSearchLine } from "@remixicon/react";
-import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcrumb";
 import { IconButton } from "@/components/base/buttons/icon-button";
 import { Toaster } from "@/components/base/toast/toast";
-import { api, ApiError } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/provider";
-import { useAlertCounts, useMe } from "@/lib/queries";
-import type { UserPage } from "@/lib/types";
+import { InboxContext, useInbox } from "@/lib/inbox";
+import { useMe } from "@/lib/queries";
 
 import { KiviCommandPalette } from "./command-palette";
 import { InboxBell } from "./inbox";
@@ -27,14 +26,8 @@ export function AppFrame({ children }: { children: ReactNode }) {
   const [navOpen, setNavOpen] = useState(false);
   const [palette, setPalette] = useState({ open: false, query: "" });
   const openPalette = (query = "") => setPalette({ open: true, query });
-  const isAdmin = me.data?.role === "admin";
-  const pending = useQuery({
-    queryKey: ["users", "pending-count"],
-    queryFn: () => api<UserPage>("/users?status=pending&size=1"),
-    enabled: isAdmin,
-    staleTime: 30_000,
-  });
-  const alertCounts = useAlertCounts(!!me.data);
+  // One poll per source, read by the sidebar's badges and every page's bell alike.
+  const inbox = useInbox(me.data);
 
   useEffect(() => {
     if (me.error instanceof ApiError && me.error.status === 401) {
@@ -50,8 +43,8 @@ export function AppFrame({ children }: { children: ReactNode }) {
     );
   }
 
-  const pendingCount = pending.data?.counts.pending;
-  const activeAlerts = alertCounts.data ? alertCounts.data.open + alertCounts.data.acknowledged : undefined;
+  const pendingCount = inbox.users.data?.counts.pending;
+  const activeAlerts = inbox.alerts.data ? inbox.alerts.data.counts.open + inbox.alerts.data.counts.acknowledged : undefined;
   return (
     <div className="relative flex h-dvh w-full gap-4 overflow-hidden bg-background-full p-3">
       <Sidebar user={me.data} pendingUsers={pendingCount} activeAlerts={activeAlerts} onSearchAll={openPalette} className="hidden lg:flex" />
@@ -79,7 +72,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
             <span className="text-headline-semibold text-text-primary">{t("common.appName")}</span>
             <IconButton icon={RiSearchLine} size="medium" aria-label={t("palette.open")} onClick={() => openPalette()} className="ms-auto" />
           </div>
-          {children}
+          <InboxContext.Provider value={inbox}>{children}</InboxContext.Provider>
         </div>
       </main>
       <KiviCommandPalette

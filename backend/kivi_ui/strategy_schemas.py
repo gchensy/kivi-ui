@@ -60,6 +60,9 @@ class EvaluateIn(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+SpecialCode = Annotated[float, Field(allow_inf_nan=False, ge=-1e15, le=1e15)]
+
+
 class MineIn(BaseModel):
     """Search a labelled dataset for single-threshold rules (kivi.rules.rule_candidates)."""
 
@@ -68,7 +71,25 @@ class MineIn(BaseModel):
     max_bins: int = Field(5, ge=2, le=20)
     min_hit_rate: float = Field(0.01, ge=0, le=1)
     min_lift: float = Field(2.0, ge=0, le=100)
-    columns: list[str] | None = Field(None, min_length=1, max_length=500)
+    columns: list[str] | None = Field(
+        None, min_length=1, max_length=500, description="SQL names; default: see GET .../mine/columns"
+    )
+    special: list[SpecialCode] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Special codes of every searched column, added to each column's own (its indicator's)",
+    )
+
+
+class MineColumn(BaseModel):
+    """A numeric feature column that mining can search."""
+
+    column: str = Field(description="The SQL name, as MineIn.columns names it")
+    field: str = Field(description="The field its rules read: the header, as requests send it")
+    label: str | None
+    label_en: str | None
+    special: list[float] = Field(description="Special codes from its indicator's default binning scheme")
+    default: bool = Field(description="Searched when MineIn.columns is left out")
 
 
 class MinedRule(BaseModel):
@@ -115,6 +136,9 @@ class Candidate(BaseModel):
     approval_rate_after: float | None
     approved_bad_rate_after: float | None
     overlaps: list[Overlap] = Field(description="Existing rules sharing the most hits, at most three")
+    special: list[float] = Field(
+        default_factory=list, description="Special codes on the risky side, which the rule leaves out"
+    )
     rule: MinedRule
 
 
@@ -130,6 +154,9 @@ class MineOut(BaseModel):
     min_hit_rate: float
     min_lift: float
     columns: list[str]
+    special: dict[str, list[float]] = Field(
+        default_factory=dict, description="The special codes of each searched column that has some"
+    )
     skipped: list[Skipped]
     rows: int
     known: int

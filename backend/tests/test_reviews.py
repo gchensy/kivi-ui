@@ -1,15 +1,18 @@
 """The reviewers' inbox (/reviews) and training progress reporting."""
 
+import re
 import uuid
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 from conftest import loan_csv, loan_frame, upload
-from sqlalchemy import func, text, update
+from sqlalchemy import event, func, text, update
 
 from kivi_ui import jobs
 from kivi_ui.analytics.training import Candidate, TrainConfig, train
 from kivi_ui.config import get_settings
+from kivi_ui.db import get_engine
 from kivi_ui.models import Job, Role
 
 API = "/api/v1"
@@ -101,6 +104,55 @@ def test_four_eyes_keeps_own_submissions_out_of_the_inbox(users, monkeypatch):
     monkeypatch.setenv("KIVI_REQUIRE_FOUR_EYES", "false")
     get_settings.cache_clear()
     assert [i["id"] for i in reviews(users.root)] == [version["id"]]
+
+
+@contextmanager
+def statements():
+    """The SQL statements run while the block runs."""
+    seen: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def test_the_inbox_reads_versions_in_one_light_query_per_kind(users):
+    """The bell polls /reviews every minute: no version's result or definition, no query per item."""
+    model_version = trained_version(users.ana)
+    assert (
+        users.ana.post(f"{API}/model-versions/{model_version['id']}/submit", json={"comment": ""}).status_code
+        == 200
+    )
+    for n in range(4):
+        strategy = users.ana.post(f"{API}/strategies", json={"code": f"s{n}", "name": f"策略 {n}"}).json()
+        draft = strategy["versions"][0]
+        rule = {
+            "code": "R01",
+            "name": "r",
+            "when": {"mode": "all", "items": [{"field": "age", "op": "lt", "value": 18}]},
+        }
+        users.ana.put(f"{API}/strategy-versions/{draft['id']}", json={"definition": {"rules": [rule]}})
+        assert (
+            users.ana.post(f"{API}/strategy-versions/{draft['id']}/submit", json={"comment": ""}).status_code
+            == 200
+        )
+
+    with statements() as seen:
+        items = reviews(users.root)
+    assert [i["kind"] for i in items] == ["model", "strategy", "strategy", "strategy", "strategy"]
+    assert {i["submitter"]["username"] for i in items} == {"ana"}
+    versions = [s for s in seen if re.search(r"\b(model|strategy)_versions\b", s)]
+    assert len(versions) == 2, versions
+    heavy = re.compile(r"_versions\.(result|config|definition|backtest)\b")
+    assert not [s for s in versions if heavy.search(s)]
+    # The model or strategy of each version is joined, not loaded one by one.
+    assert not [s for s in seen if re.search(r"\bFROM (risk_models|strategies)\b", s)]
 
 
 def test_training_reports_progress_at_each_step():

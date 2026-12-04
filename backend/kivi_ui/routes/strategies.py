@@ -1,5 +1,6 @@
 """Strategies: versioned rule sets with backtests, a test console and the review lifecycle."""
 
+import math
 import time
 import uuid
 from datetime import UTC, datetime
@@ -7,15 +8,17 @@ from typing import Any
 
 import pandas as pd
 from fastapi import APIRouter, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from .. import audit
+from ..analytics import binning
 from ..data import store
 from ..deps import CurrentUser, Db
 from ..errors import ApiError
 from ..model_schemas import ReviewIn
 from ..models import (
     Dataset,
+    DatasetColumn,
     Indicator,
     ModelVersion,
     RiskList,
@@ -33,6 +36,7 @@ from ..strategy_schemas import (
     EvaluateIn,
     FieldOption,
     FieldsOut,
+    MineColumn,
     MineIn,
     MineOut,
     StrategyCreateIn,
@@ -411,14 +415,87 @@ def evaluate_one(version_id: uuid.UUID, body: EvaluateIn, _: CurrentUser, db: Db
 MAX_CANDIDATES = 100
 
 
+def column_indicators(db: Db, dataset: Dataset, columns: list[DatasetColumn]) -> dict[str, Indicator]:
+    """The indicator of each column that has one: registered on this very column of the dataset,
+    else coded like its header or its SQL name (an indicator of the same variable elsewhere)."""
+    names = {c.column_name for c in columns}
+    found = (
+        db.scalars(
+            select(Indicator)
+            .where(
+                or_(
+                    and_(Indicator.dataset_id == dataset.id, Indicator.column_name.in_(names)),
+                    Indicator.code.in_({c.name for c in columns} | names),
+                )
+            )
+            .order_by(Indicator.created_at)
+        )
+        .unique()
+        .all()
+    )
+    own: dict[str, Indicator] = {}
+    for indicator in found:
+        if indicator.dataset_id == dataset.id:
+            own.setdefault(indicator.column_name, indicator)
+    by_code = {indicator.code: indicator for indicator in found}
+    matches = {
+        c.column_name: own.get(c.column_name) or by_code.get(c.name) or by_code.get(c.column_name)
+        for c in columns
+    }
+    return {name: indicator for name, indicator in matches.items() if indicator is not None}
+
+
+def special_codes(indicator: Indicator | None) -> list[float]:
+    """The special codes of a numeric indicator's default binning scheme, lowest first."""
+    scheme = indicator.default_scheme if indicator is not None else None
+    if scheme is None:
+        return []
+    rule = binning.Rule.from_dict(scheme.rule)
+    return sorted({float(v) for v in rule.special if math.isfinite(v)}) if rule.kind == "numeric" else []
+
+
+def mining_columns(db: Db, dataset: Dataset, definition: Definition) -> list[MineColumn]:
+    """The numeric feature columns that mining can search, in the dataset's order.
+
+    Each is named by its indicator when it has one, and brings that indicator's special codes.
+    Identifiers that the version checks against a watchlist (a phone number is numeric but has
+    no risky threshold) are not searched by default.
+    """
+    identifiers = list_fields(definition)
+    fields = rule_fields([(c.column_name, c.name) for c in dataset.columns])
+    numeric = [c for c in dataset.columns if c.role == "feature" and c.dtype == "numeric"]
+    indicators = column_indicators(db, dataset, numeric)
+    out = []
+    for c in numeric:
+        indicator = indicators.get(c.column_name)
+        out.append(
+            MineColumn(
+                column=c.column_name,
+                field=fields[c.column_name],
+                label=indicator.name if indicator else c.name,
+                label_en=indicator.name_en if indicator else None,
+                special=special_codes(indicator),
+                default=not {c.column_name, c.name} & identifiers,
+            )
+        )
+    return out
+
+
+@router.get("/strategy-versions/{version_id}/mine/columns", response_model=list[MineColumn])
+def mine_columns(version_id: uuid.UUID, dataset_id: uuid.UUID, _: CurrentUser, db: Db) -> list[MineColumn]:
+    """The columns rule mining can search on a dataset, for the column picker."""
+    version = get_version(db, version_id)
+    return mining_columns(db, get_dataset(db, dataset_id), Definition.model_validate(version.definition))
+
+
 @router.post("/strategy-versions/{version_id}/mine", response_model=MineOut)
 def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> MineOut:
     """Rule mining: threshold rules found in a labelled dataset, measured against this version.
 
     Read-only, like the console: the candidates are suggestions until they are added to a draft.
-    By default every numeric feature column is searched except identifiers that the version
-    checks against a watchlist (a phone number is numeric but has no risky threshold).
-    Columns are named by their SQL name here; the mined rules read the header instead.
+    By default the columns that GET .../mine/columns marks as default are searched. Columns are
+    named by their SQL name here; the mined rules read the header instead. Each column's special
+    codes, its indicator's and those of the request, stay out of the fit and of every rule.
     """
     version = get_version(db, version_id)
     dataset = get_dataset(db, body.dataset_id)
@@ -426,20 +503,15 @@ def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> M
         raise ApiError(400, "no_target", "Set the dataset's target column first")
     started = time.perf_counter()
     definition = Definition.model_validate(version.definition)
-    numeric = [c.column_name for c in dataset.columns if c.role == "feature" and c.dtype == "numeric"]
+    options = {c.column: c for c in mining_columns(db, dataset, definition)}
     if body.columns is None:
-        identifiers = list_fields(definition)
-        columns = [
-            c.column_name
-            for c in dataset.columns
-            if c.column_name in numeric and not {c.column_name, c.name} & identifiers
-        ]
+        columns = [name for name, c in options.items() if c.default]
     else:
         names = list(dict.fromkeys(body.columns))
         known = {c.column_name for c in dataset.columns}
         if unknown := [c for c in names if c not in known]:
             raise ApiError(400, "unknown_column", "Column not found in the dataset", {"columns": unknown})
-        if other := [c for c in names if c not in numeric]:
+        if other := [c for c in names if c not in options]:
             raise ApiError(
                 400, "column_not_numeric", "Only numeric feature columns can be searched", {"columns": other}
             )
@@ -451,20 +523,6 @@ def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> M
         existing = evaluate(definition, frame, runtime.context_for(db, definition))
     except RuleError as exc:
         baseline_error = exc.code
-    searched = [c for c in dataset.columns if c.column_name in columns]
-    labels: dict[str, tuple[str | None, str | None]] = {c.column_name: (c.name, None) for c in searched}
-    # An indicator named like the column (its header first) gives the names in both languages.
-    indicators = {
-        code: (name, name_en)
-        for code, name, name_en in db.execute(
-            select(Indicator.code, Indicator.name, Indicator.name_en).where(
-                Indicator.code.in_({c.name for c in searched} | {c.column_name for c in searched})
-            )
-        )
-    }
-    for c in searched:
-        if found := indicators.get(c.name) or indicators.get(c.column_name):
-            labels[c.column_name] = found
     try:
         result = mine(
             frame,
@@ -474,8 +532,9 @@ def mine_rules(version_id: uuid.UUID, body: MineIn, _: CurrentUser, db: Db) -> M
             max_bins=body.max_bins,
             min_hit_rate=body.min_hit_rate,
             min_lift=body.min_lift,
-            labels=labels,
+            labels={c: (options[c].label, options[c].label_en) for c in columns},
             fields=rule_fields([(c.column_name, c.name) for c in dataset.columns]),
+            special={c: [*options[c].special, *body.special] for c in columns},
             existing=existing,
             terminal={r.code for r in definition.rules if r.terminal},
             limit=MAX_CANDIDATES,

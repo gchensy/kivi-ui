@@ -888,7 +888,7 @@ export default function VersionPage() {
                                 </Chip>
                                 {c.value !== undefined && c.value !== null && c.reason !== "iv" && c.reason !== "max_features" && (
                                   <span className="text-caption-1-regular text-text-tertiary tabular-nums">
-                                    {P_VALUE_RULES.includes(c.reason ?? "") ? `p = ${pValue(c.value, i18n)}` : c.reason === "vif" ? `VIF ${i18n.num(c.value, { maximumFractionDigits: 1 })}` : `β ${f3(c.value)}`}
+                                    {P_VALUE_RULES.includes(c.reason ?? "") ? `p ${c.value < 0.0001 ? "" : "= "}${pValue(c.value, i18n)}` : c.reason === "vif" ? `VIF ${i18n.num(c.value, { maximumFractionDigits: 1 })}` : `β ${f3(c.value)}`}
                                   </span>
                                 )}
                               </span>

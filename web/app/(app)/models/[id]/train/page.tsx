@@ -119,6 +119,7 @@ export default function TrainPage() {
   const pickedItems = items.filter((item) => picked.has(item.id));
   // Only picked candidates can be forced; unpicking one takes it off the list.
   const forced = (config.forced ?? []).filter((key) => picked.has(key));
+  const codeByName = new Map(pickedItems.map((item) => [indicatorName(item, i18n.locale), item.code]));
   const tooManyForced = forced.length > config.max_features || (config.max_variables != null && forced.length > config.max_variables);
   const datasetMonths = dataset?.profile.monthly?.length ?? 0;
   const datasetHasDate = Boolean(dataset?.date_column);
@@ -282,7 +283,12 @@ export default function TrainPage() {
               hint={t("mdl.forcedHint")}
               placeholder={t("mdl.forcedPlaceholder")}
               selectionMode="multiple"
-              items={pickedItems}
+              defaultItems={pickedItems}
+              // Match the code too: Chinese names don't contain it.
+              defaultFilter={(text, input) => {
+                const needle = input.trim().toLocaleLowerCase();
+                return !needle || text.toLocaleLowerCase().includes(needle) || (codeByName.get(text) ?? "").includes(needle);
+              }}
               value={forced}
               onChange={(keys) => set("forced", keys.map(String))}
               emptyMessage={t("common.noData")}

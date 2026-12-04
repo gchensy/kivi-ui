@@ -154,6 +154,9 @@ def train_version(
             "Every indicator must come from the training dataset",
             {"codes": foreign},
         )
+    chosen = {str(i) for i in body.indicator_ids}
+    if not set(body.config.forced) <= chosen:
+        raise ApiError(400, "invalid_forced", "Every forced variable must be one of the chosen indicators")
     number = (
         db.scalar(select(func.max(ModelVersion.version)).where(ModelVersion.model_id == model.id)) or 0
     ) + 1

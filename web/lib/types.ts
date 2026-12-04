@@ -404,7 +404,12 @@ export interface TrainConfig {
   vif_max: number;
   p_max: number;
   require_positive: boolean;
+  /** Candidates that enter selection: the forced ones, then the strongest by IV. */
   max_features: number;
+  /** Most variables in the model, forced ones included; null for no limit. Absent before forced variables existed. */
+  max_variables?: number | null;
+  /** Indicator ids that always stay in the model. Absent before forced variables existed. */
+  forced?: string[];
   base_score: number;
   base_odds: number;
   pdo: number;
@@ -418,6 +423,8 @@ export interface ModelFeature {
   column: string;
   kind: "numeric" | "category";
   unit: Unit;
+  /** Kept whatever the selection rules say; absent on versions trained before forced variables. */
+  forced?: boolean;
   coefficient: number;
   std_err: number;
   p_value: number;
@@ -447,6 +454,9 @@ export interface SplitEvaluation {
   psi?: number;
 }
 
+/** Why selection dropped a candidate; the last three carry a p-value. */
+export type SelectionRule = "iv" | "max_features" | "vif" | "sign" | "pvalue" | "max_variables" | "forced_sign";
+
 export interface TrainResult {
   features: ModelFeature[];
   intercept: number;
@@ -457,8 +467,8 @@ export interface TrainResult {
   score_stats: { min: number; max: number; mean: number };
   band_cuts: number[];
   selection: {
-    candidates: { code: string; name?: string; name_en?: string | null; iv: number | null; selected: boolean; reason: string | null; value?: number | null }[];
-    steps: { rule: "iv" | "max_features" | "vif" | "sign" | "pvalue"; feature: string; value: number | null }[];
+    candidates: { code: string; name?: string; name_en?: string | null; forced?: boolean; iv: number | null; selected: boolean; reason: string | null; value?: number | null }[];
+    steps: { rule: SelectionRule; feature: string; value: number | null }[];
   };
   fit: { pseudo_r2: number; log_likelihood: number; aic: number; rows: number };
   notes: string[];

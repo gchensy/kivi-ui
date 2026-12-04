@@ -221,6 +221,29 @@ def test_version_rejections(users, loans, model):
     assert users.ana.get(f"{API}/model-versions/{MISSING}").json()["code"] == "version_not_found"
 
 
+def test_forced_variables_and_the_variable_cap(users, loans, model):
+    codes = {i["code"]: i["id"] for i in loans.indicators}
+    # responded is noise: the IV floor drops it unless it is forced.
+    version = trained(users.ana, model, loans, forced=[codes["responded"]], max_variables=2)
+    assert version["status"] == "draft", version["error"]
+    train = version["config"]["train"]
+    assert (train["forced"], train["max_variables"]) == ([codes["responded"]], 2)
+    features = {f["code"]: f for f in version["result"]["features"]}
+    assert "responded" in features and len(features) <= 2
+    assert features["responded"]["forced"] and features["responded"]["indicator_id"] == codes["responded"]
+    assert [c["code"] for c in version["result"]["selection"]["candidates"] if c["forced"]] == ["responded"]
+    scored = score_frame(version["result"], loan_frame(rows=50))
+    assert scored.probability.between(0, 1).all()
+
+    others = [i for i in loans.indicators if i["code"] != "income"]
+    response = new_version(users.ana, model, loans, indicators=others, forced=[codes["income"]])
+    assert response.status_code == 400 and response.json()["code"] == "invalid_forced"
+    response = new_version(users.ana, model, loans, forced=[MISSING])
+    assert response.status_code == 400 and response.json()["code"] == "invalid_forced"
+    response = new_version(users.ana, model, loans, forced=[codes["income"], codes["city"]], max_variables=1)
+    assert response.status_code == 422 and response.json()["code"] == "validation_error"
+
+
 # ---- Review lifecycle -----------------------------------------------------------------------------
 
 

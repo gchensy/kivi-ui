@@ -203,7 +203,7 @@ flowchart LR
   user(["Analysts and admins"]) --> web["Web app<br/>Next.js 16 · React 19 · BoardUI"]
   web -- "/api/* (same origin)" --> api["API<br/>FastAPI · Pydantic v2"]
   systems(["Business systems"]) -- "POST /api/v1/decide/:code<br/>Bearer token" --> api
-  api --> engine["Analytics<br/>kivi · statsmodels · scikit-learn"]
+  api --> engine["Analytics<br/>kivi"]
   api --> db[("PostgreSQL 18<br/>metadata · kivi_data samples")]
   worker["Worker<br/>training · scoring · monitor schedules"] --> db
   worker --> engine
@@ -212,7 +212,7 @@ flowchart LR
 | Layer | Technology |
 | --- | --- |
 | Backend | Python 3.11+ · FastAPI · Pydantic v2 · SQLAlchemy 2 · Alembic · psycopg 3 |
-| Analytics | [kivi](https://github.com/gchensy/kivi) 0.4 (binning, WOE, IV, PSI) · statsmodels (logistic regression, p-values, VIF) · scikit-learn (ROC) |
+| Analytics | [kivi](https://github.com/gchensy/kivi) 1.12: binning, WOE, IV and PSI; variable selection, logistic regression, p-values and VIF (`kivi.selection`); ROC, AUC intervals and DeLong tests (`kivi.metrics`) |
 | Rules | A Pydantic rule language evaluated with vectorised pandas: one engine for backtests, the test console and live decisions |
 | Jobs | A PostgreSQL job queue (`FOR UPDATE SKIP LOCKED`) in the API process or `kivi-ui worker`, with monitor schedules |
 | Database | PostgreSQL 18; uploaded samples live as tables in the `kivi_data` schema |

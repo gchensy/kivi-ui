@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
+import { ComboBox, ComboBoxItem } from "@/components/base/combobox/combobox";
 import { NumberField } from "@/components/base/number-field/number-field";
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
 import { Switch } from "@/components/base/switch/switch";
@@ -34,6 +35,8 @@ const DEFAULTS: TrainConfig = {
   p_max: 0.05,
   require_positive: true,
   max_features: 12,
+  max_variables: null,
+  forced: [],
   base_score: 600,
   base_odds: 20,
   pdo: 50,
@@ -114,6 +117,9 @@ export default function TrainPage() {
     scheme: (item) => (item.default_scheme ? t(`ind.methods.${item.default_scheme.method}`) : null),
   });
   const pickedItems = items.filter((item) => picked.has(item.id));
+  // Only picked candidates can be forced; unpicking one takes it off the list.
+  const forced = (config.forced ?? []).filter((key) => picked.has(key));
+  const tooManyForced = forced.length > config.max_features || (config.max_variables != null && forced.length > config.max_variables);
   const datasetMonths = dataset?.profile.monthly?.length ?? 0;
   const datasetHasDate = Boolean(dataset?.date_column);
   useEffect(() => {
@@ -121,7 +127,8 @@ export default function TrainPage() {
   }, [datasetId, datasetHasDate, datasetMonths]);
 
   const train = useMutation({
-    mutationFn: () => api<VersionDetail>(`/models/${id}/versions`, { body: { dataset_id: datasetId, indicator_ids: [...picked], config, notes } }),
+    mutationFn: () =>
+      api<VersionDetail>(`/models/${id}/versions`, { body: { dataset_id: datasetId, indicator_ids: [...picked], config: { ...config, forced }, notes } }),
     onSuccess: (version) => {
       client.invalidateQueries({ queryKey: ["models"] });
       router.push(`/models/${id}/v/${version.id}`);
@@ -259,6 +266,35 @@ export default function TrainPage() {
             <Setting label={t("mdl.pMax")} value={config.p_max} step={0.001} min={0.001} max={1} onChange={(v) => set("p_max", v)} />
             <Setting label={t("mdl.maxFeatures")} value={config.max_features} min={1} max={40} onChange={(v) => set("max_features", Math.round(v))} />
           </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <NumberField
+              label={t("mdl.maxVariables")}
+              value={config.max_variables ?? Number.NaN}
+              placeholder={t("mdl.noLimit")}
+              onChange={(v) => set("max_variables", Number.isFinite(v) ? Math.round(v) : null)}
+              minValue={1}
+              maxValue={40}
+              formatOptions={{ maximumFractionDigits: 0, useGrouping: false }}
+            />
+            <ComboBox
+              className="sm:col-span-1 lg:col-span-3"
+              label={t("mdl.forced")}
+              hint={t("mdl.forcedHint")}
+              placeholder={t("mdl.forcedPlaceholder")}
+              selectionMode="multiple"
+              items={pickedItems}
+              value={forced}
+              onChange={(keys) => set("forced", keys.map(String))}
+              emptyMessage={t("common.noData")}
+            >
+              {(item) => (
+                <ComboBoxItem id={item.id} textValue={indicatorName(item, i18n.locale)}>
+                  <span className="truncate">{indicatorName(item, i18n.locale)}</span>
+                  <code className="ms-auto shrink-0 font-mono text-caption-2-regular text-text-tertiary">{item.code}</code>
+                </ComboBoxItem>
+              )}
+            </ComboBox>
+          </div>
           <Switch isSelected={config.require_positive} onChange={(on) => set("require_positive", on)}>
             {t("mdl.requirePositive")}
           </Switch>
@@ -269,9 +305,9 @@ export default function TrainPage() {
           </div>
           <p className="text-body-2-regular text-text-tertiary">{t("mdl.scalePreview", { base: config.base_score, odds: config.base_odds, pdo: config.pdo })}</p>
           <Textarea label={t("mdl.notes")} value={notes} onChange={setNotes} rows={2} />
-          <FormError message={error ?? (!datasetId ? t("mdl.needDataset") : null)} />
+          <FormError message={error ?? (!datasetId ? t("mdl.needDataset") : tooManyForced ? t("mdl.forcedTooMany") : null)} />
           <div className="flex justify-end">
-            <Button leadingIcon={RiFlaskLine} disabled={!datasetId || !picked.size || train.isPending} onClick={() => train.mutate()}>
+            <Button leadingIcon={RiFlaskLine} disabled={!datasetId || !picked.size || tooManyForced || train.isPending} onClick={() => train.mutate()}>
               {train.isPending ? t("mdl.starting") : t("mdl.start")}
             </Button>
           </div>

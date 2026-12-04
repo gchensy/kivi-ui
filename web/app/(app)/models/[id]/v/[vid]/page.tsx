@@ -60,6 +60,8 @@ import { cx } from "@/utils/cx";
 
 type Action = "submit" | "approve" | "reject" | "online" | "retire";
 const PSI = { warn: 0.1, alert: 0.25 };
+// Selection steps whose value is the p-value of the variable that went (backend P_VALUE_RULES).
+const P_VALUE_RULES = ["pvalue", "max_variables", "forced_sign"];
 
 function SplitCard({ split, result }: { split: Split; result: TrainResult }) {
   const i18n = useI18n();
@@ -613,6 +615,7 @@ export default function VersionPage() {
     const c = result?.selection.candidates.find((x) => x.code === code);
     return c?.name ? indicatorName({ name: c.name, name_en: c.name_en ?? null }, i18n.locale) : code;
   };
+  const forcedNames = (result?.selection.candidates ?? []).filter((c) => c.forced).map((c) => featureName(c.code));
 
   const buttons: { action: Action | "score" | "delete"; icon: typeof RiCheckLine; show: boolean; variant?: "primary" | "secondary" | "danger" }[] = [
     { action: "submit", icon: RiSendPlaneLine, show: version.status === "draft" && (isAuthor || isAdmin) },
@@ -780,10 +783,13 @@ export default function VersionPage() {
                   {result.features.map((f) => (
                     <tr key={f.code}>
                       <td>
-                        <Link href={`/indicators/${f.indicator_id}`} className="flex flex-col hover:underline">
-                          <span className="text-body-2-medium text-text-primary">{indicatorName(f, i18n.locale)}</span>
-                          <code className="font-mono text-caption-2-regular text-text-tertiary">{f.code}</code>
-                        </Link>
+                        <span className="flex items-center gap-2">
+                          <Link href={`/indicators/${f.indicator_id}`} className="flex flex-col hover:underline">
+                            <span className="text-body-2-medium text-text-primary">{indicatorName(f, i18n.locale)}</span>
+                            <code className="font-mono text-caption-2-regular text-text-tertiary">{f.code}</code>
+                          </Link>
+                          {f.forced && <Chip variant="subtle" color="purple">{t("mdl.forcedChip")}</Chip>}
+                        </span>
                       </td>
                       <td className="text-end">{f3(f.coefficient)}</td>
                       <td className="text-end">{pValue(f.p_value, i18n)}</td>
@@ -868,7 +874,10 @@ export default function VersionPage() {
                           <td className="text-end">{f3(c.iv)}</td>
                           <td>
                             {c.selected ? (
-                              <Chip variant="subtle" color="lime">{t("mdl.kept")}</Chip>
+                              <span className="flex items-center gap-2">
+                                <Chip variant="subtle" color="lime">{t("mdl.kept")}</Chip>
+                                {c.forced && <Chip variant="subtle" color="purple">{t("mdl.forcedChip")}</Chip>}
+                              </span>
                             ) : (
                               <span className="flex items-center gap-2">
                                 <Chip variant="subtle" color="neutral">
@@ -879,7 +888,7 @@ export default function VersionPage() {
                                 </Chip>
                                 {c.value !== undefined && c.value !== null && c.reason !== "iv" && c.reason !== "max_features" && (
                                   <span className="text-caption-1-regular text-text-tertiary tabular-nums">
-                                    {c.reason === "pvalue" ? `p = ${pValue(c.value, i18n)}` : c.reason === "vif" ? `VIF ${i18n.num(c.value, { maximumFractionDigits: 1 })}` : `β ${f3(c.value)}`}
+                                    {P_VALUE_RULES.includes(c.reason ?? "") ? `p = ${pValue(c.value, i18n)}` : c.reason === "vif" ? `VIF ${i18n.num(c.value, { maximumFractionDigits: 1 })}` : `β ${f3(c.value)}`}
                                   </span>
                                 )}
                               </span>
@@ -901,6 +910,8 @@ export default function VersionPage() {
                     [t("mdl.vifMax"), version.config.train.vif_max],
                     [t("mdl.pMax"), version.config.train.p_max],
                     [t("mdl.maxFeatures"), version.config.train.max_features],
+                    [t("mdl.maxVariables"), version.config.train.max_variables ?? t("mdl.noLimit")],
+                    [t("mdl.forced"), forcedNames.length ? forcedNames.join(i18n.locale === "zh-CN" ? "、" : ", ") : t("mdl.forcedNone")],
                     [t("mdl.baseScore"), `${version.config.train.base_score} · ${version.config.train.base_odds}:1 · PDO ${version.config.train.pdo}`],
                   ].map(([label, value]) => (
                     <div key={String(label)} className="flex flex-col">

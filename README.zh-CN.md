@@ -203,7 +203,7 @@ flowchart LR
   user(["分析师与管理员"]) --> web["前端<br/>Next.js 16 · React 19 · BoardUI"]
   web -- "/api/*（同源）" --> api["后端 API<br/>FastAPI · Pydantic v2"]
   systems(["业务系统"]) -- "POST /api/v1/decide/:code<br/>Bearer 令牌" --> api
-  api --> engine["计算<br/>kivi · statsmodels · scikit-learn"]
+  api --> engine["计算<br/>kivi"]
   api --> db[("PostgreSQL 18<br/>元数据 · kivi_data 样本")]
   worker["后台 worker<br/>训练 · 打分 · 监控计划"] --> db
   worker --> engine
@@ -212,7 +212,7 @@ flowchart LR
 | 层 | 技术 |
 | --- | --- |
 | 后端 | Python 3.11+ · FastAPI · Pydantic v2 · SQLAlchemy 2 · Alembic · psycopg 3 |
-| 计算 | [kivi](https://github.com/gchensy/kivi) 0.4（分箱、WOE、IV、PSI）· statsmodels（逻辑回归、p 值、VIF）· scikit-learn（ROC） |
+| 计算 | [kivi](https://github.com/gchensy/kivi) 1.12：分箱、WOE、IV、PSI；变量筛选、逻辑回归、p 值与 VIF（`kivi.selection`）；ROC、AUC 区间与 DeLong 检验（`kivi.metrics`） |
 | 规则 | Pydantic 定义的规则语言，pandas 向量化执行：回测、试算与实时接口共用一个引擎 |
 | 任务 | PostgreSQL 任务队列（`FOR UPDATE SKIP LOCKED`），运行在 API 进程或 `kivi-ui worker` 中，并负责监控计划 |
 | 数据库 | PostgreSQL 18；上传的样本以物理表存放在 `kivi_data` schema |

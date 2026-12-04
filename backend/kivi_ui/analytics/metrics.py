@@ -4,9 +4,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from kivi.metrics import roc_auc_interval
+from kivi.metrics import roc_auc, roc_auc_interval, roc_table
 from kivi.stability import psi_table
-from sklearn.metrics import roc_auc_score, roc_curve
 
 
 def _f(value: float | None, digits: int = 4) -> float | None:
@@ -32,12 +31,15 @@ def roc(target: pd.Series, risk: np.ndarray, points: int = 41, level: float = 0.
 
     kivi's interval needs two events and two non-events: with fewer, its keys are None.
     """
-    fpr, tpr, _ = roc_curve(target, risk)
+    risk, target = np.asarray(risk, dtype=float), np.asarray(target)
+    table = roc_table(risk, target)
+    fpr, tpr = table["false_positive_rate"].to_numpy(), table["true_positive_rate"].to_numpy()
     grid = np.linspace(0, 1, points)
+    # Of the points at one false positive rate, np.interp takes the last, the highest true positive rate.
     curve = np.interp(grid, fpr, tpr)
-    auc = roc_auc_score(target, risk)
+    auc = roc_auc(risk, target)
     try:
-        interval = roc_auc_interval(np.asarray(risk, dtype=float), np.asarray(target), level=level).loc["auc"]
+        interval = roc_auc_interval(risk, target, level=level).loc["auc"]
         se, lower, upper = _f(interval.se, 6), _f(interval.lower), _f(interval.upper)
     except ValueError:
         se = lower = upper = None
